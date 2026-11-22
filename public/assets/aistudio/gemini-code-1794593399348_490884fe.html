@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Factura 01295 - J.R. Logistic, C.A.</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: #f0f0f0;
+      font-family: "Times New Roman", Times, serif;
+      color: #111;
+      padding: 20px;
+      display: flex;
+      justify-content: center;
+    }
+
+    .invoice-page {
+      background-color: #ffffff;
+      width: 215.9mm; /* Tamaño Carta (Letter) */
+      min-height: 279.4mm;
+      padding: 15mm 18mm;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    /* ENCABEZADO */
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      border-bottom: 2px solid #b81d24;
+      padding-bottom: 8px;
+    }
+
+    .company-brand {
+      width: 48%;
+    }
+
+    .company-rif {
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 11px;
+      font-weight: bold;
+      text-align: right;
+      margin-bottom: 2px;
+    }
+
+    .company-name {
+      font-size: 28px;
+      font-weight: bold;
+      letter-spacing: -0.5px;
+      line-height: 1;
+    }
+
+    .company-name .initials {
+      font-size: 46px;
+    }
+
+    .company-address {
+      width: 50%;
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 9.5px;
+      text-align: center;
+      line-height: 1.35;
+      padding-top: 4px;
+    }
+
+    /* NÚMERO DE CONTROL */
+    .control-section {
+      text-align: right;
+      margin-top: 12px;
+      margin-bottom: 35px;
+    }
+
+    .control-label {
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 11px;
+      font-weight: bold;
+      margin-right: 6px;
+    }
+
+    .control-prefix {
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 16px;
+      font-weight: bold;
+    }
+
+    .control-number {
+      font-family: "Courier New", Courier, monospace;
+      font-size: 21px;
+      font-weight: bold;
+      color: #8b1e24;
+      letter-spacing: 1px;
+    }
+
+    /* BLOQUE DE DATOS DEL CLIENTE Y FACTURA */
+    .info-section {
+      font-size: 11px;
+      line-height: 1.35;
+      margin-bottom: 12px;
+    }
+
+    .info-top-grid {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+
+    .client-col {
+      width: 65%;
+    }
+
+    .invoice-meta-col {
+      width: 32%;
+    }
+
+    .field-row {
+      display: flex;
+      margin-bottom: 2px;
+    }
+
+    .label-fixed {
+      width: 95px;
+      font-weight: bold;
+      flex-shrink: 0;
+    }
+
+    .meta-label {
+      width: 105px;
+      font-weight: bold;
+      flex-shrink: 0;
+    }
+
+    .shipping-grid {
+      display: grid;
+      grid-template-columns: 95px 160px 105px 1fr;
+      row-gap: 2px;
+      margin-bottom: 10px;
+    }
+
+    .shipping-grid .bold {
+      font-weight: bold;
+    }
+
+    .cargo-details {
+      margin-top: 8px;
+    }
+
+    /* TABLA DE ARTÍCULOS */
+    .items-section {
+      flex-grow: 1;
+      display: flex;
+      flex-direction: column;
+      margin-top: 4px;
+    }
+
+    .items-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+    }
+
+    .items-table thead th {
+      border-top: 1.5px solid #000;
+      border-bottom: 1.5px solid #000;
+      padding: 5px 4px;
+      font-weight: bold;
+      text-align: center;
+      vertical-align: middle;
+    }
+
+    .items-table tbody td {
+      padding: 25px 6px;
+      vertical-align: bottom;
+    }
+
+    .col-item { width: 10%; text-align: center; }
+    .col-desc { width: 42%; text-align: left; }
+    .col-iva  { width: 8%; text-align: center; }
+    .col-cant { width: 10%; text-align: center; }
+    .col-unit { width: 15%; text-align: right; }
+    .col-tot  { width: 15%; text-align: right; }
+
+    /* ESPACIO EN BLANCO DE CUERPO DE FACTURA */
+    .table-filler {
+      flex-grow: 1;
+      min-height: 220px;
+    }
+
+    /* TOTALES Y NOTAS */
+    .totals-section {
+      border-top: 1.5px solid #000;
+      border-bottom: 1.5px solid #000;
+      padding: 6px 0;
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+    }
+
+    .notes-left {
+      width: 55%;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+
+    .legal-note {
+      font-style: italic;
+      font-weight: bold;
+      font-size: 9.5px;
+    }
+
+    .payment-cond {
+      font-style: italic;
+      font-weight: bold;
+      font-size: 10px;
+      margin-top: 4px;
+    }
+
+    .iva-summary {
+      text-align: right;
+      padding-right: 25px;
+      font-weight: bold;
+      margin-top: 8px;
+    }
+
+    .totals-right {
+      width: 42%;
+    }
+
+    .total-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 2px 4px;
+      font-weight: bold;
+    }
+
+    .total-row.iva-row {
+      font-weight: normal;
+    }
+
+    /* PIE DE IMPRENTA */
+    .footer-printer {
+      margin-top: 45px;
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 7.5px;
+    }
+
+    .printer-box {
+      border: 1px solid #000;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 3px 5px;
+    }
+
+    .printer-info {
+      width: 44%;
+      line-height: 1.25;
+    }
+
+    .printer-auth {
+      width: 24%;
+      border-left: 1px solid #000;
+      padding-left: 5px;
+      line-height: 1.25;
+    }
+
+    .printer-table {
+      width: 31%;
+      border-collapse: collapse;
+      text-align: center;
+      font-size: 7.5px;
+    }
+
+    .printer-table th,
+    .printer-table td {
+      border: 1px solid #000;
+      padding: 1px 3px;
+    }
+
+    .footer-bottom-notes {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 4px;
+      font-weight: bold;
+      font-size: 8.5px;
+    }
+
+    @media print {
+      body {
+        background: none;
+        padding: 0;
+      }
+      .invoice-page {
+        box-shadow: none;
+        width: 100%;
+        min-height: auto;
+        padding: 10mm;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <div class="invoice-page">
+    <!-- ENCABEZADO -->
+    <div>
+      <header class="header">
+        <div class="company-brand">
+          <div class="company-rif">RIF.: J-40042076-8</div>
+          <div class="company-name">
+            <span class="initials">J.R.</span> Logistic, C.A.
+          </div>
+        </div>
+        <div class="company-address">
+          Av. 5ta Casa 143 - 78, Sector Vivienda Rural de Barbula Naguanagua<br>
+          Valencia, Edo. Carabobo. Telfs.: 0241 - 451.84.11 - 891.88.87 - 0424 - 462.1950<br>
+          0424 - 466.74.14 - Email: jsanabria@jrlogistic.com - rrosario@jrlogistic.com
+        </div>
+      </header>
+
+      <!-- NÚMERO DE CONTROL -->
+      <div class="control-section">
+        <span class="control-label">FORMA LIBRE Nº DE CONTROL</span>
+        <span class="control-prefix">00-</span><span class="control-number">0001295</span>
+      </div>
+
+      <!-- DATOS DEL CLIENTE Y FACTURA -->
+      <section class="info-section">
+        <div class="info-top-grid">
+          <div class="client-col">
+            <div class="field-row">
+              <span class="label-fixed">SEÑORES:</span>
+              <span>C.A. METRO DE CARACAS</span>
+            </div>
+            <div class="field-row">
+              <span class="label-fixed">DIRECCION:</span>
+              <span>
+                MULTICENTRO EMPRESARIAL DEL ESTE<br>
+                TORRE MIRANDA CHACAO EDO. MIRANDA<br>
+                ZONA POSTAL 1060
+              </span>
+            </div>
+          </div>
+
+          <div class="invoice-meta-col">
+            <div class="field-row">
+              <span class="meta-label">FACTURA Nº</span>
+              <span>01295</span>
+            </div>
+            <div class="field-row">
+              <span class="meta-label">FECHA</span>
+              <span>01/06/2026</span>
+            </div>
+            <div class="field-row">
+              <span class="meta-label">VENCIMIENTO</span>
+              <span>01/06/2026</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="shipping-grid">
+          <div class="bold">RIF.:</div>
+          <div>J-001039090</div>
+          <div></div>
+          <div></div>
+
+          <div class="bold">REFERENCIA</div>
+          <div>MANEJO</div>
+          <div class="bold">M/N</div>
+          <div>N/A</div>
+
+          <div class="bold">LINEA</div>
+          <div>N/A</div>
+          <div class="bold">VIAJE / FECHA</div>
+          <div>N/A</div>
+
+          <div class="bold">ORIGEN</div>
+          <div>N/A</div>
+          <div class="bold">EMBARCADOR</div>
+          <div>N/A</div>
+        </div>
+
+        <div class="shipping-grid" style="margin-top: 8px;">
+          <div class="bold">DESTINO</div>
+          <div>CARACAS, VE</div>
+          <div class="bold">CONSIGNATARIO</div>
+          <div>C.A. METRO DE CARACAS</div>
+        </div>
+
+        <div class="cargo-details">
+          <div class="field-row">
+            <span class="label-fixed" style="width: 115px;">Nº BULTOS/SIGI</span>
+            <span>VARIOS</span>
+          </div>
+          <div class="field-row">
+            <span class="label-fixed" style="width: 115px;">CONTENIDO</span>
+            <span>KIT DE PASAMANOS</span>
+          </div>
+          <div class="field-row" style="margin-top: 8px;">
+            <span class="label-fixed" style="width: 115px;">OBSERVACIONES</span>
+            <span></span>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- TABLA DE CONCEPTOS -->
+    <section class="items-section">
+      <table class="items-table">
+        <thead>
+          <tr>
+            <th class="col-item">ITEM</th>
+            <th class="col-desc" style="text-align: center;">DESCRIPCION</th>
+            <th class="col-iva">IVA<br>%</th>
+            <th class="col-cant">CANT</th>
+            <th class="col-unit" style="text-align: center;">PRECIO<br>UNITARIO</th>
+            <th class="col-tot" style="text-align: center;">TOTAL<br>Bs.</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="col-item">01</td>
+            <td class="col-desc">
+              Kit de Pasamanos SDS,<br>
+              Caucho Negro Con Rodaje<br>
+              de Acero, Incluye Kit de<br>
+              Vulcanización del<br>
+              Pasamanos y Pegamento<br>
+              Para la Reparación de<br>
+              Escaleras
+            </td>
+            <td class="col-iva">16%</td>
+            <td class="col-cant">3,00</td>
+            <td class="col-unit">3.418.876,80</td>
+            <td class="col-tot">10.256.630,40</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="table-filler"></div>
+    </section>
+
+    <!-- TOTALES Y PIE DE PÁGINA -->
+    <div>
+      <section class="totals-section">
+        <div class="notes-left">
+          <div>
+            <div class="legal-note">NOTA: IVA CALCULADO SEGÚN ARTº 10 DE LA LEY DEL I.V.A.</div>
+            <div class="payment-cond">CONDICIÓN DE PAGO: CONTADO</div>
+          </div>
+          <div class="iva-summary">
+            IVA &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; 16%
+          </div>
+        </div>
+
+        <div class="totals-right">
+          <div class="total-row">
+            <span>Sub-Total Bs.</span>
+            <span>10.256.630,40</span>
+          </div>
+          <div class="total-row iva-row" style="margin-top: 14px;">
+            <span>10.256.630,40</span>
+            <span>1.641.060,86</span>
+          </div>
+          <div class="total-row">
+            <span>Total Bs.</span>
+            <span>11.897.691,26</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- PIE DE IMPRENTA -->
+      <footer class="footer-printer">
+        <div class="printer-box">
+          <div class="printer-info">
+            <strong>IBENCA</strong> IMPRESOS Y SUMINISTROS DE VENEZUELA IBENCA, C.A. RIF.: J-31212877-1<br>
+            Zona Industrial Castillito Av. 101 C.C. 4 AM. Local 18 San Diego. Edo. Carabobo
+          </div>
+          <div class="printer-auth">
+            Providencia 0071<br>
+            Autorización SENIAT/10/00283<br>
+            18/02/2008 REGIÓN CENTRAL
+          </div>
+          <table class="printer-table">
+            <thead>
+              <tr>
+                <th rowspan="2">FECHA</th>
+                <th rowspan="2">CANT.</th>
+                <th colspan="2">Nº DE CONTROL</th>
+              </tr>
+              <tr>
+                <th>Desde el Nº:</th>
+                <th>Hasta el Nº:</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>14/05/2015</strong></td>
+                <td><strong>500</strong></td>
+                <td><strong>00-0001051</strong></td>
+                <td><strong>00-0001550</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="footer-bottom-notes">
+          <span>ORIGINAL - CLIENTE</span>
+          <span>ESTE DOCUMENTO VA SIN TACHADURA NI ENMENDADURA</span>
+          <span style="width: 80px;"></span>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+</body>
+</html>

@@ -1,0 +1,8 @@
+id,invoiceId,catalogItemId,code,description,unit,quantity,unitPriceUsd,discountPercent,taxRate
+li-1,inv-101,itm-1,SRV-DEV-01,Desarrollo de Módulo Web Empresarial — Control de Inventario,Servicio,1,850,0,16
+li-2,inv-101,itm-3,SRV-CAP-03,Capacitación Técnica y Adiestramiento (6 horas),Hora,6,45,0,0
+li-3,inv-102,itm-4,PRD-POS-10,Impresora Térmica Fiscal 80mm USB/LAN,Unidad,2,195,5,16
+li-4,inv-102,itm-7,PRD-MED-15,Insumo Papel Térmico 80x80mm (Caja x50),Caja,3,48,0,16
+li-5,inv-103,itm-5,PRD-UPS-11,UPS Respaldo Eléctrico 1500VA / 900W,Unidad,3,165,0,16
+li-6,inv-103,itm-6,PRD-RED-12,Router Empresarial Gigabit Dual-WAN,Unidad,1,210,0,16
+li-7,inv-104,itm-2,SRV-SOP-02,Soporte Técnico y Mantenimiento Mensual (Noviembre),Mes,1,240,0,16

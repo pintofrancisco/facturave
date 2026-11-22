@@ -1,0 +1,31 @@
+key,value
+businessName,SOLUCIONES TECNOLÓGICAS ANDINA C.A.
+tradeName,Andina Tech & Servicios
+rif,J-40982341-5
+fiscalAddress,"Av. Francisco de Miranda, Torre Empresarial Parque Cristal, Piso 8, Ofic. 8-B, Urb. Los Palos Grandes"
+city,Caracas
+state,Distrito Capital
+phone,+58 212-2854410 / +58 414-3219800
+email,facturacion@andinatech.com.ve
+website,www.andinatech.com.ve
+invoicePrefix,FAC
+nextInvoiceNumber,105
+controlPrefix,00
+nextControlNumber,105
+bcvRate,45.82
+bcvUpdatedAt,2026-11-13
+defaultIvaRate,16
+defaultIgtfRate,3
+invoiceFooterNote,Documento emitido conforme a la Providencia Administrativa N° SNAT/2011/0071. Los montos expresados en divisas corresponden al equivalente referencial según tasa oficial BCV vigente a la fecha de emisión (Art. 25 Ley del IVA).
+bankDetails,Banco Mercantil Cta. Cte. 0105-0021-45-1098432109 · Pago Móvil: 0105 · J-40982341-5 · 0414-3219800
+printer_printerName,IBENCA
+printer_printerLegalName,"IMPRESOS Y SUMINISTROS DE VENEZUELA IBENCA, C.A."
+printer_printerRif,J-31212877-1
+printer_printerAddress,Zona Industrial Castillito Av. 101 C.C. 4 AM. Local 18 San Diego. Edo. Carabobo
+printer_providencia,Providencia 0071
+printer_authorizationCode,Autorización SENIAT/10/00283
+printer_authorizationDateRegion,18/02/2008 REGIÓN CENTRAL
+printer_printDate,14/05/2015
+printer_printQuantity,500
+printer_controlRangeFrom,00-0001051
+printer_controlRangeTo,00-0001550

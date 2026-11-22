@@ -1,0 +1,6 @@
+{
+  "name": "FacturaVE — Gestión Fiscal y Facturación",
+  "description": "Sistema de facturación venezolana con gestión de clientes (RIF/SENIAT), catálogo de productos y servicios, previsualización en navegador y generación automática de PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
