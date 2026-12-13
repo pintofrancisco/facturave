@@ -1,4 +1,4 @@
-import fs from 'node:fs/promises';
+import fs from 'node:fs';
 import path from 'node:path';
 import type {
   BillingDatabase,
@@ -18,134 +18,17 @@ import type {
 } from '../src/types/billing.ts';
 import { calculateInvoiceTotals } from '../src/utils/venezuela.ts';
 import { parseCsv, serializeCsv } from './csv.ts';
+import { getDb } from './db.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
-const LEGACY_JSON_PATH = path.join(DATA_DIR, 'billing-db.json');
 
-export const CSV_PATHS = {
+const LEGACY_CSV_PATHS = {
   settings: path.join(DATA_DIR, 'configuracion.csv'),
   clients: path.join(DATA_DIR, 'clientes.csv'),
   items: path.join(DATA_DIR, 'productos.csv'),
   invoices: path.join(DATA_DIR, 'facturas.csv'),
   invoiceItems: path.join(DATA_DIR, 'factura_items.csv'),
-} as const;
-
-const CLIENT_HEADERS = [
-  'id',
-  'rifPrefix',
-  'rifNumber',
-  'rifFormatted',
-  'taxpayerType',
-  'ivaCondition',
-  'retentionRate',
-  'businessName',
-  'tradeName',
-  'email',
-  'phone',
-  'state',
-  'municipality',
-  'city',
-  'parish',
-  'fiscalAddress',
-  'postalCode',
-  'notes',
-  'createdAt',
-  'updatedAt',
-];
-
-const ITEM_HEADERS = [
-  'id',
-  'code',
-  'type',
-  'name',
-  'description',
-  'unit',
-  'priceUsd',
-  'taxRate',
-  'trackInventory',
-  'stock',
-  'active',
-  'createdAt',
-  'updatedAt',
-];
-
-const INVOICE_HEADERS = [
-  'id',
-  'invoiceNumber',
-  'controlNumber',
-  'issueDate',
-  'dueDate',
-  'status',
-  'clientId',
-  'clientRif',
-  'clientBusinessName',
-  'clientTradeName',
-  'clientIvaCondition',
-  'clientRetentionRate',
-  'clientFiscalAddress',
-  'clientCity',
-  'clientMunicipality',
-  'clientState',
-  'clientPostalCode',
-  'clientPhone',
-  'clientEmail',
-  'paymentCondition',
-  'currencyMode',
-  'bcvRate',
-  'applyIgtf',
-  'igtfAmountPaidUsd',
-  'applyRetention',
-  'shipReference',
-  'shipVessel',
-  'shipLine',
-  'shipVoyageDate',
-  'shipOrigin',
-  'shipShipper',
-  'shipDestination',
-  'shipConsignee',
-  'shipPackages',
-  'shipContents',
-  'exemptUsd',
-  'taxable16Usd',
-  'taxable8Usd',
-  'iva16Usd',
-  'iva8Usd',
-  'totalIvaUsd',
-  'subtotalUsd',
-  'retentionIvaUsd',
-  'igtfBaseUsd',
-  'igtfUsd',
-  'totalUsd',
-  'exemptVes',
-  'taxable16Ves',
-  'taxable8Ves',
-  'iva16Ves',
-  'iva8Ves',
-  'totalIvaVes',
-  'subtotalVes',
-  'retentionIvaVes',
-  'igtfBaseVes',
-  'igtfVes',
-  'totalVes',
-  'notes',
-  'createdAt',
-  'updatedAt',
-];
-
-const INVOICE_ITEM_HEADERS = [
-  'id',
-  'invoiceId',
-  'catalogItemId',
-  'code',
-  'description',
-  'unit',
-  'quantity',
-  'unitPriceUsd',
-  'discountPercent',
-  'taxRate',
-];
-
-const SETTINGS_HEADERS = ['key', 'value'];
+};
 
 const DEFAULT_PRINTER_AUTH = {
   printerName: 'IBENCA',
@@ -169,7 +52,8 @@ function createSeedDatabase(): BillingDatabase {
     businessName: 'SOLUCIONES TECNOLÓGICAS ANDINA C.A.',
     tradeName: 'Andina Tech & Servicios',
     rif: 'J-40982341-5',
-    fiscalAddress: 'Av. Francisco de Miranda, Torre Empresarial Parque Cristal, Piso 8, Ofic. 8-B, Urb. Los Palos Grandes',
+    fiscalAddress:
+      'Av. Francisco de Miranda, Torre Empresarial Parque Cristal, Piso 8, Ofic. 8-B, Urb. Los Palos Grandes',
     city: 'Caracas',
     state: 'Distrito Capital',
     phone: '+58 212-2854410 / +58 414-3219800',
@@ -335,7 +219,8 @@ function createSeedDatabase(): BillingDatabase {
       code: 'SRV-CAP-03',
       type: 'Servicio',
       name: 'Capacitación Técnica y Adiestramiento',
-      description: 'Jornada de formación presencial/remota para personal administrativo (Exento Art. 19 LIVA)',
+      description:
+        'Jornada de formación presencial/remota para personal administrativo (Exento Art. 19 LIVA)',
       unit: 'Hora',
       priceUsd: 45.0,
       taxRate: '0',
@@ -618,55 +503,284 @@ function createSeedDatabase(): BillingDatabase {
   return { settings, clients, items, invoices };
 }
 
-async function atomicWriteFile(filePath: string, content: string): Promise<void> {
-  const tempPath = `${filePath}.${Date.now()}.tmp`;
-  await fs.writeFile(tempPath, content, 'utf-8');
-  await fs.rename(tempPath, filePath);
-}
+function readLegacyCsvDatabase(): BillingDatabase | null {
+  const hasCsv =
+    fs.existsSync(LEGACY_CSV_PATHS.settings) &&
+    fs.existsSync(LEGACY_CSV_PATHS.clients) &&
+    fs.existsSync(LEGACY_CSV_PATHS.items) &&
+    fs.existsSync(LEGACY_CSV_PATHS.invoices) &&
+    fs.existsSync(LEGACY_CSV_PATHS.invoiceItems);
 
-function serializeSettingsCsv(settings: CompanySettings): string {
-  const printer = settings.printerAuth || DEFAULT_PRINTER_AUTH;
-  const rows: Record<string, unknown>[] = [
-    { key: 'businessName', value: settings.businessName },
-    { key: 'tradeName', value: settings.tradeName },
-    { key: 'rif', value: settings.rif },
-    { key: 'fiscalAddress', value: settings.fiscalAddress },
-    { key: 'city', value: settings.city },
-    { key: 'state', value: settings.state },
-    { key: 'phone', value: settings.phone },
-    { key: 'email', value: settings.email },
-    { key: 'website', value: settings.website || '' },
-    { key: 'invoicePrefix', value: settings.invoicePrefix },
-    { key: 'nextInvoiceNumber', value: settings.nextInvoiceNumber },
-    { key: 'controlPrefix', value: settings.controlPrefix },
-    { key: 'nextControlNumber', value: settings.nextControlNumber },
-    { key: 'bcvRate', value: settings.bcvRate },
-    { key: 'bcvUpdatedAt', value: settings.bcvUpdatedAt },
-    { key: 'defaultIvaRate', value: settings.defaultIvaRate },
-    { key: 'defaultIgtfRate', value: settings.defaultIgtfRate },
-    { key: 'invoiceFooterNote', value: settings.invoiceFooterNote },
-    { key: 'bankDetails', value: settings.bankDetails },
-    { key: 'printer_printerName', value: printer.printerName },
-    { key: 'printer_printerLegalName', value: printer.printerLegalName },
-    { key: 'printer_printerRif', value: printer.printerRif },
-    { key: 'printer_printerAddress', value: printer.printerAddress },
-    { key: 'printer_providencia', value: printer.providencia },
-    { key: 'printer_authorizationCode', value: printer.authorizationCode },
-    { key: 'printer_authorizationDateRegion', value: printer.authorizationDateRegion },
-    { key: 'printer_printDate', value: printer.printDate },
-    { key: 'printer_printQuantity', value: printer.printQuantity },
-    { key: 'printer_controlRangeFrom', value: printer.controlRangeFrom },
-    { key: 'printer_controlRangeTo', value: printer.controlRangeTo },
-  ];
-  return serializeCsv(SETTINGS_HEADERS, rows);
-}
+  if (!hasCsv) return null;
 
-function parseSettingsCsv(csvText: string): CompanySettings {
-  const rows = parseCsv(csvText);
-  const map = new Map<string, string>();
-  for (const r of rows) {
-    if (r.key) map.set(r.key, r.value ?? '');
+  try {
+    const settingsRows = parseCsv(fs.readFileSync(LEGACY_CSV_PATHS.settings, 'utf-8'));
+    const map = new Map<string, string>();
+    for (const r of settingsRows) {
+      if (r.key) map.set(r.key, r.value ?? '');
+    }
+
+    const settings: CompanySettings = {
+      businessName: map.get('businessName') || '',
+      tradeName: map.get('tradeName') || '',
+      rif: map.get('rif') || '',
+      fiscalAddress: map.get('fiscalAddress') || '',
+      city: map.get('city') || '',
+      state: map.get('state') || '',
+      phone: map.get('phone') || '',
+      email: map.get('email') || '',
+      website: map.get('website') || '',
+      invoicePrefix: map.get('invoicePrefix') || 'FAC',
+      nextInvoiceNumber: Number(map.get('nextInvoiceNumber')) || 1,
+      controlPrefix: map.get('controlPrefix') || '00',
+      nextControlNumber: Number(map.get('nextControlNumber')) || 1,
+      bcvRate: Number(map.get('bcvRate')) || 1,
+      bcvUpdatedAt: map.get('bcvUpdatedAt') || new Date().toISOString().slice(0, 10),
+      defaultIvaRate: Number(map.get('defaultIvaRate')) || 16,
+      defaultIgtfRate: Number(map.get('defaultIgtfRate')) || 3,
+      invoiceFooterNote: map.get('invoiceFooterNote') || '',
+      bankDetails: map.get('bankDetails') || '',
+      printerAuth: {
+        printerName: map.get('printer_printerName') || DEFAULT_PRINTER_AUTH.printerName,
+        printerLegalName:
+          map.get('printer_printerLegalName') || DEFAULT_PRINTER_AUTH.printerLegalName,
+        printerRif: map.get('printer_printerRif') || DEFAULT_PRINTER_AUTH.printerRif,
+        printerAddress: map.get('printer_printerAddress') || DEFAULT_PRINTER_AUTH.printerAddress,
+        providencia: map.get('printer_providencia') || DEFAULT_PRINTER_AUTH.providencia,
+        authorizationCode:
+          map.get('printer_authorizationCode') || DEFAULT_PRINTER_AUTH.authorizationCode,
+        authorizationDateRegion:
+          map.get('printer_authorizationDateRegion') ||
+          DEFAULT_PRINTER_AUTH.authorizationDateRegion,
+        printDate: map.get('printer_printDate') || DEFAULT_PRINTER_AUTH.printDate,
+        printQuantity: map.get('printer_printQuantity') || DEFAULT_PRINTER_AUTH.printQuantity,
+        controlRangeFrom:
+          map.get('printer_controlRangeFrom') || DEFAULT_PRINTER_AUTH.controlRangeFrom,
+        controlRangeTo: map.get('printer_controlRangeTo') || DEFAULT_PRINTER_AUTH.controlRangeTo,
+      },
+    };
+
+    const clients: Client[] = parseCsv(fs.readFileSync(LEGACY_CSV_PATHS.clients, 'utf-8')).map(
+      (r) => ({
+        id: r.id,
+        rifPrefix: (r.rifPrefix || 'J') as RifPrefix,
+        rifNumber: r.rifNumber || '',
+        rifFormatted: r.rifFormatted || '',
+        taxpayerType: (r.taxpayerType || 'Persona Jurídica') as TaxpayerType,
+        ivaCondition: (r.ivaCondition || 'Contribuyente Ordinario') as IvaCondition,
+        retentionRate: Number(r.retentionRate) || 0,
+        businessName: r.businessName || '',
+        tradeName: r.tradeName || '',
+        email: r.email || '',
+        phone: r.phone || '',
+        state: r.state || '',
+        municipality: r.municipality || '',
+        city: r.city || '',
+        parish: r.parish || '',
+        fiscalAddress: r.fiscalAddress || '',
+        postalCode: r.postalCode || '',
+        notes: r.notes || '',
+        createdAt: r.createdAt || '',
+        updatedAt: r.updatedAt || '',
+      })
+    );
+
+    const items: CatalogItem[] = parseCsv(fs.readFileSync(LEGACY_CSV_PATHS.items, 'utf-8')).map(
+      (r) => ({
+        id: r.id,
+        code: r.code || '',
+        type: (r.type || 'Producto') as CatalogItemType,
+        name: r.name || '',
+        description: r.description || '',
+        unit: r.unit || 'Unidad',
+        priceUsd: Number(r.priceUsd) || 0,
+        taxRate: (r.taxRate || '16') as TaxRateType,
+        trackInventory: r.trackInventory === 'true',
+        stock: Number(r.stock) || 0,
+        active: r.active !== 'false',
+        createdAt: r.createdAt || '',
+        updatedAt: r.updatedAt || '',
+      })
+    );
+
+    const itemRows = parseCsv(fs.readFileSync(LEGACY_CSV_PATHS.invoiceItems, 'utf-8'));
+    const itemsByInvoice = new Map<string, InvoiceLineItem[]>();
+    for (const r of itemRows) {
+      const line: InvoiceLineItem = {
+        id: r.id,
+        catalogItemId: r.catalogItemId || undefined,
+        code: r.code || '',
+        description: r.description || '',
+        unit: r.unit || 'Unidad',
+        quantity: Number(r.quantity) || 0,
+        unitPriceUsd: Number(r.unitPriceUsd) || 0,
+        discountPercent: Number(r.discountPercent) || 0,
+        taxRate: (r.taxRate || '16') as TaxRateType,
+      };
+      const arr = itemsByInvoice.get(r.invoiceId) || [];
+      arr.push(line);
+      itemsByInvoice.set(r.invoiceId, arr);
+    }
+
+    const invoices: Invoice[] = parseCsv(fs.readFileSync(LEGACY_CSV_PATHS.invoices, 'utf-8')).map(
+      (r) => ({
+        id: r.id,
+        invoiceNumber: r.invoiceNumber || '',
+        controlNumber: r.controlNumber || '',
+        issueDate: r.issueDate || '',
+        dueDate: r.dueDate || '',
+        status: (r.status || 'Emitida') as InvoiceStatus,
+        clientId: r.clientId || '',
+        clientSnapshot: {
+          rifFormatted: r.clientRif || '',
+          businessName: r.clientBusinessName || '',
+          tradeName: r.clientTradeName || '',
+          ivaCondition: (r.clientIvaCondition || 'Contribuyente Ordinario') as IvaCondition,
+          retentionRate: Number(r.clientRetentionRate) || 0,
+          fiscalAddress: r.clientFiscalAddress || '',
+          city: r.clientCity || '',
+          municipality: r.clientMunicipality || '',
+          state: r.clientState || '',
+          postalCode: r.clientPostalCode || '',
+          phone: r.clientPhone || '',
+          email: r.clientEmail || '',
+        },
+        paymentCondition: (r.paymentCondition || 'Contado') as PaymentCondition,
+        currencyMode: (r.currencyMode || 'VES') as CurrencyMode,
+        bcvRate: Number(r.bcvRate) || 1,
+        applyIgtf: r.applyIgtf === 'true',
+        igtfAmountPaidUsd: Number(r.igtfAmountPaidUsd) || 0,
+        applyRetention: r.applyRetention === 'true',
+        shippingDetails: {
+          reference: r.shipReference || '',
+          vessel: r.shipVessel || '',
+          line: r.shipLine || '',
+          voyageDate: r.shipVoyageDate || '',
+          origin: r.shipOrigin || '',
+          shipper: r.shipShipper || '',
+          destination: r.shipDestination || '',
+          consignee: r.shipConsignee || '',
+          packages: r.shipPackages || '',
+          contents: r.shipContents || '',
+        },
+        items: itemsByInvoice.get(r.id) || [],
+        totals: {
+          exemptUsd: Number(r.exemptUsd) || 0,
+          taxable16Usd: Number(r.taxable16Usd) || 0,
+          taxable8Usd: Number(r.taxable8Usd) || 0,
+          iva16Usd: Number(r.iva16Usd) || 0,
+          iva8Usd: Number(r.iva8Usd) || 0,
+          totalIvaUsd: Number(r.totalIvaUsd) || 0,
+          subtotalUsd: Number(r.subtotalUsd) || 0,
+          retentionIvaUsd: Number(r.retentionIvaUsd) || 0,
+          igtfBaseUsd: Number(r.igtfBaseUsd) || 0,
+          igtfUsd: Number(r.igtfUsd) || 0,
+          totalUsd: Number(r.totalUsd) || 0,
+          exemptVes: Number(r.exemptVes) || 0,
+          taxable16Ves: Number(r.taxable16Ves) || 0,
+          taxable8Ves: Number(r.taxable8Ves) || 0,
+          iva16Ves: Number(r.iva16Ves) || 0,
+          iva8Ves: Number(r.iva8Ves) || 0,
+          totalIvaVes: Number(r.totalIvaVes) || 0,
+          subtotalVes: Number(r.subtotalVes) || 0,
+          retentionIvaVes: Number(r.retentionIvaVes) || 0,
+          igtfBaseVes: Number(r.igtfBaseVes) || 0,
+          igtfVes: Number(r.igtfVes) || 0,
+          totalVes: Number(r.totalVes) || 0,
+        },
+        notes: r.notes || '',
+        createdAt: r.createdAt || '',
+        updatedAt: r.updatedAt || '',
+      })
+    );
+
+    return { settings, clients, items, invoices };
+  } catch {
+    return null;
   }
+}
+
+let initialized = false;
+
+export function ensureSqliteSeeded(): void {
+  if (initialized) return;
+  const db = getDb();
+  const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM settings').get() as { cnt: number };
+
+  if (countRow.cnt === 0) {
+    const initial = readLegacyCsvDatabase() || createSeedDatabase();
+    const tx = db.transaction((data: BillingDatabase) => {
+      saveSettingsSync(data.settings);
+      for (const c of data.clients) {
+        insertClientSync(c);
+      }
+      for (const item of data.items) {
+        insertItemSync(item);
+      }
+      for (const inv of data.invoices) {
+        insertInvoiceSync(inv);
+      }
+    });
+    tx(initial);
+  }
+
+  initialized = true;
+}
+
+// --- Settings ---
+function saveSettingsSync(settings: CompanySettings): void {
+  const db = getDb();
+  const printer = settings.printerAuth || DEFAULT_PRINTER_AUTH;
+  const pairs: Array<[string, string]> = [
+    ['businessName', settings.businessName],
+    ['tradeName', settings.tradeName],
+    ['rif', settings.rif],
+    ['fiscalAddress', settings.fiscalAddress],
+    ['city', settings.city],
+    ['state', settings.state],
+    ['phone', settings.phone],
+    ['email', settings.email],
+    ['website', settings.website || ''],
+    ['invoicePrefix', settings.invoicePrefix],
+    ['nextInvoiceNumber', String(settings.nextInvoiceNumber)],
+    ['controlPrefix', settings.controlPrefix],
+    ['nextControlNumber', String(settings.nextControlNumber)],
+    ['bcvRate', String(settings.bcvRate)],
+    ['bcvUpdatedAt', settings.bcvUpdatedAt],
+    ['defaultIvaRate', String(settings.defaultIvaRate)],
+    ['defaultIgtfRate', String(settings.defaultIgtfRate)],
+    ['invoiceFooterNote', settings.invoiceFooterNote],
+    ['bankDetails', settings.bankDetails],
+    ['printer_printerName', printer.printerName],
+    ['printer_printerLegalName', printer.printerLegalName],
+    ['printer_printerRif', printer.printerRif],
+    ['printer_printerAddress', printer.printerAddress],
+    ['printer_providencia', printer.providencia],
+    ['printer_authorizationCode', printer.authorizationCode],
+    ['printer_authorizationDateRegion', printer.authorizationDateRegion],
+    ['printer_printDate', printer.printDate],
+    ['printer_printQuantity', printer.printQuantity],
+    ['printer_controlRangeFrom', printer.controlRangeFrom],
+    ['printer_controlRangeTo', printer.controlRangeTo],
+  ];
+
+  const stmt = db.prepare(
+    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  );
+  for (const [k, v] of pairs) {
+    stmt.run(k, v);
+  }
+}
+
+export function getSettings(): CompanySettings {
+  ensureSqliteSeeded();
+  const db = getDb();
+  const rows = db.prepare('SELECT key, value FROM settings').all() as Array<{
+    key: string;
+    value: string;
+  }>;
+  const map = new Map<string, string>();
+  for (const r of rows) map.set(r.key, r.value);
 
   return {
     businessName: map.get('businessName') || '',
@@ -690,368 +804,920 @@ function parseSettingsCsv(csvText: string): CompanySettings {
     bankDetails: map.get('bankDetails') || '',
     printerAuth: {
       printerName: map.get('printer_printerName') || DEFAULT_PRINTER_AUTH.printerName,
-      printerLegalName: map.get('printer_printerLegalName') || DEFAULT_PRINTER_AUTH.printerLegalName,
+      printerLegalName:
+        map.get('printer_printerLegalName') || DEFAULT_PRINTER_AUTH.printerLegalName,
       printerRif: map.get('printer_printerRif') || DEFAULT_PRINTER_AUTH.printerRif,
       printerAddress: map.get('printer_printerAddress') || DEFAULT_PRINTER_AUTH.printerAddress,
       providencia: map.get('printer_providencia') || DEFAULT_PRINTER_AUTH.providencia,
-      authorizationCode: map.get('printer_authorizationCode') || DEFAULT_PRINTER_AUTH.authorizationCode,
+      authorizationCode:
+        map.get('printer_authorizationCode') || DEFAULT_PRINTER_AUTH.authorizationCode,
       authorizationDateRegion:
         map.get('printer_authorizationDateRegion') || DEFAULT_PRINTER_AUTH.authorizationDateRegion,
       printDate: map.get('printer_printDate') || DEFAULT_PRINTER_AUTH.printDate,
       printQuantity: map.get('printer_printQuantity') || DEFAULT_PRINTER_AUTH.printQuantity,
-      controlRangeFrom: map.get('printer_controlRangeFrom') || DEFAULT_PRINTER_AUTH.controlRangeFrom,
+      controlRangeFrom:
+        map.get('printer_controlRangeFrom') || DEFAULT_PRINTER_AUTH.controlRangeFrom,
       controlRangeTo: map.get('printer_controlRangeTo') || DEFAULT_PRINTER_AUTH.controlRangeTo,
     },
   };
 }
 
-function serializeClientsCsv(clients: Client[]): string {
-  return serializeCsv(
-    CLIENT_HEADERS,
-    clients.map((c) => ({
-      id: c.id,
-      rifPrefix: c.rifPrefix,
-      rifNumber: c.rifNumber,
-      rifFormatted: c.rifFormatted,
-      taxpayerType: c.taxpayerType,
-      ivaCondition: c.ivaCondition,
-      retentionRate: c.retentionRate,
-      businessName: c.businessName,
-      tradeName: c.tradeName || '',
-      email: c.email,
-      phone: c.phone,
-      state: c.state,
-      municipality: c.municipality,
-      city: c.city,
-      parish: c.parish,
-      fiscalAddress: c.fiscalAddress,
-      postalCode: c.postalCode || '',
-      notes: c.notes || '',
-      createdAt: c.createdAt,
-      updatedAt: c.updatedAt,
-    }))
-  );
+export function saveSettings(settings: CompanySettings): CompanySettings {
+  ensureSqliteSeeded();
+  const db = getDb();
+  const tx = db.transaction((s: CompanySettings) => saveSettingsSync(s));
+  tx(settings);
+  return getSettings();
 }
 
-function parseClientsCsv(csvText: string): Client[] {
-  return parseCsv(csvText).map((r) => ({
-    id: r.id,
-    rifPrefix: (r.rifPrefix || 'J') as RifPrefix,
-    rifNumber: r.rifNumber || '',
-    rifFormatted: r.rifFormatted || '',
-    taxpayerType: (r.taxpayerType || 'Persona Jurídica') as TaxpayerType,
-    ivaCondition: (r.ivaCondition || 'Contribuyente Ordinario') as IvaCondition,
-    retentionRate: Number(r.retentionRate) || 0,
-    businessName: r.businessName || '',
-    tradeName: r.tradeName || '',
-    email: r.email || '',
-    phone: r.phone || '',
-    state: r.state || '',
-    municipality: r.municipality || '',
-    city: r.city || '',
-    parish: r.parish || '',
-    fiscalAddress: r.fiscalAddress || '',
-    postalCode: r.postalCode || '',
-    notes: r.notes || '',
-    createdAt: r.createdAt || '',
-    updatedAt: r.updatedAt || '',
-  }));
+// --- Clients ---
+interface ClientRow {
+  id: string;
+  rif_prefix: string;
+  rif_number: string;
+  rif_formatted: string;
+  taxpayer_type: string;
+  iva_condition: string;
+  retention_rate: number;
+  business_name: string;
+  trade_name: string;
+  email: string;
+  phone: string;
+  state: string;
+  municipality: string;
+  city: string;
+  parish: string;
+  fiscal_address: string;
+  postal_code: string;
+  notes: string;
+  created_at: string;
+  updated_at: string;
 }
 
-function serializeItemsCsv(items: CatalogItem[]): string {
-  return serializeCsv(
-    ITEM_HEADERS,
-    items.map((i) => ({
-      id: i.id,
-      code: i.code,
-      type: i.type,
-      name: i.name,
-      description: i.description,
-      unit: i.unit,
-      priceUsd: i.priceUsd,
-      taxRate: i.taxRate,
-      trackInventory: i.trackInventory ? 'true' : 'false',
-      stock: i.stock,
-      active: i.active ? 'true' : 'false',
-      createdAt: i.createdAt,
-      updatedAt: i.updatedAt,
-    }))
-  );
-}
-
-function parseItemsCsv(csvText: string): CatalogItem[] {
-  return parseCsv(csvText).map((r) => ({
-    id: r.id,
-    code: r.code || '',
-    type: (r.type || 'Producto') as CatalogItemType,
-    name: r.name || '',
-    description: r.description || '',
-    unit: r.unit || 'Unidad',
-    priceUsd: Number(r.priceUsd) || 0,
-    taxRate: (r.taxRate || '16') as TaxRateType,
-    trackInventory: r.trackInventory === 'true',
-    stock: Number(r.stock) || 0,
-    active: r.active !== 'false',
-    createdAt: r.createdAt || '',
-    updatedAt: r.updatedAt || '',
-  }));
-}
-
-function serializeInvoicesCsv(invoices: Invoice[]): { invoicesCsv: string; itemsCsv: string } {
-  const invoiceRows: Record<string, unknown>[] = [];
-  const lineRows: Record<string, unknown>[] = [];
-
-  for (const inv of invoices) {
-    invoiceRows.push({
-      id: inv.id,
-      invoiceNumber: inv.invoiceNumber,
-      controlNumber: inv.controlNumber,
-      issueDate: inv.issueDate,
-      dueDate: inv.dueDate,
-      status: inv.status,
-      clientId: inv.clientId,
-      clientRif: inv.clientSnapshot.rifFormatted,
-      clientBusinessName: inv.clientSnapshot.businessName,
-      clientTradeName: inv.clientSnapshot.tradeName || '',
-      clientIvaCondition: inv.clientSnapshot.ivaCondition,
-      clientRetentionRate: inv.clientSnapshot.retentionRate,
-      clientFiscalAddress: inv.clientSnapshot.fiscalAddress,
-      clientCity: inv.clientSnapshot.city,
-      clientMunicipality: inv.clientSnapshot.municipality,
-      clientState: inv.clientSnapshot.state,
-      clientPostalCode: inv.clientSnapshot.postalCode || '',
-      clientPhone: inv.clientSnapshot.phone,
-      clientEmail: inv.clientSnapshot.email,
-      paymentCondition: inv.paymentCondition,
-      currencyMode: inv.currencyMode,
-      bcvRate: inv.bcvRate,
-      applyIgtf: inv.applyIgtf ? 'true' : 'false',
-      igtfAmountPaidUsd: inv.igtfAmountPaidUsd,
-      applyRetention: inv.applyRetention ? 'true' : 'false',
-      shipReference: inv.shippingDetails?.reference || '',
-      shipVessel: inv.shippingDetails?.vessel || '',
-      shipLine: inv.shippingDetails?.line || '',
-      shipVoyageDate: inv.shippingDetails?.voyageDate || '',
-      shipOrigin: inv.shippingDetails?.origin || '',
-      shipShipper: inv.shippingDetails?.shipper || '',
-      shipDestination: inv.shippingDetails?.destination || '',
-      shipConsignee: inv.shippingDetails?.consignee || '',
-      shipPackages: inv.shippingDetails?.packages || '',
-      shipContents: inv.shippingDetails?.contents || '',
-      exemptUsd: inv.totals.exemptUsd,
-      taxable16Usd: inv.totals.taxable16Usd,
-      taxable8Usd: inv.totals.taxable8Usd,
-      iva16Usd: inv.totals.iva16Usd,
-      iva8Usd: inv.totals.iva8Usd,
-      totalIvaUsd: inv.totals.totalIvaUsd,
-      subtotalUsd: inv.totals.subtotalUsd,
-      retentionIvaUsd: inv.totals.retentionIvaUsd,
-      igtfBaseUsd: inv.totals.igtfBaseUsd,
-      igtfUsd: inv.totals.igtfUsd,
-      totalUsd: inv.totals.totalUsd,
-      exemptVes: inv.totals.exemptVes,
-      taxable16Ves: inv.totals.taxable16Ves,
-      taxable8Ves: inv.totals.taxable8Ves,
-      iva16Ves: inv.totals.iva16Ves,
-      iva8Ves: inv.totals.iva8Ves,
-      totalIvaVes: inv.totals.totalIvaVes,
-      subtotalVes: inv.totals.subtotalVes,
-      retentionIvaVes: inv.totals.retentionIvaVes,
-      igtfBaseVes: inv.totals.igtfBaseVes,
-      igtfVes: inv.totals.igtfVes,
-      totalVes: inv.totals.totalVes,
-      notes: inv.notes || '',
-      createdAt: inv.createdAt,
-      updatedAt: inv.updatedAt,
-    });
-
-    for (const line of inv.items) {
-      lineRows.push({
-        id: line.id,
-        invoiceId: inv.id,
-        catalogItemId: line.catalogItemId || '',
-        code: line.code,
-        description: line.description,
-        unit: line.unit,
-        quantity: line.quantity,
-        unitPriceUsd: line.unitPriceUsd,
-        discountPercent: line.discountPercent,
-        taxRate: line.taxRate,
-      });
-    }
-  }
-
+function mapClientRow(r: ClientRow): Client {
   return {
-    invoicesCsv: serializeCsv(INVOICE_HEADERS, invoiceRows),
-    itemsCsv: serializeCsv(INVOICE_ITEM_HEADERS, lineRows),
+    id: r.id,
+    rifPrefix: r.rif_prefix as RifPrefix,
+    rifNumber: r.rif_number,
+    rifFormatted: r.rif_formatted,
+    taxpayerType: r.taxpayer_type as TaxpayerType,
+    ivaCondition: r.iva_condition as IvaCondition,
+    retentionRate: Number(r.retention_rate) || 0,
+    businessName: r.business_name,
+    tradeName: r.trade_name,
+    email: r.email,
+    phone: r.phone,
+    state: r.state,
+    municipality: r.municipality,
+    city: r.city,
+    parish: r.parish,
+    fiscalAddress: r.fiscal_address,
+    postalCode: r.postal_code,
+    notes: r.notes,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
   };
 }
 
-function parseInvoicesCsv(invoicesText: string, invoiceItemsText: string): Invoice[] {
-  const itemRows = parseCsv(invoiceItemsText);
-  const itemsByInvoice = new Map<string, InvoiceLineItem[]>();
+function insertClientSync(c: Client): void {
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO clients (
+      id, rif_prefix, rif_number, rif_formatted, taxpayer_type, iva_condition,
+      retention_rate, business_name, trade_name, email, phone, state,
+      municipality, city, parish, fiscal_address, postal_code, notes,
+      created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    c.id,
+    c.rifPrefix,
+    c.rifNumber,
+    c.rifFormatted,
+    c.taxpayerType,
+    c.ivaCondition,
+    c.retentionRate,
+    c.businessName,
+    c.tradeName || '',
+    c.email,
+    c.phone,
+    c.state,
+    c.municipality,
+    c.city,
+    c.parish,
+    c.fiscalAddress,
+    c.postalCode || '',
+    c.notes || '',
+    c.createdAt,
+    c.updatedAt
+  );
+}
 
-  for (const r of itemRows) {
+export function getClients(): Client[] {
+  ensureSqliteSeeded();
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT * FROM clients ORDER BY created_at DESC')
+    .all() as ClientRow[];
+  return rows.map(mapClientRow);
+}
+
+export function getClientById(id: string): Client | null {
+  ensureSqliteSeeded();
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM clients WHERE id = ?').get(id) as ClientRow | undefined;
+  return row ? mapClientRow(row) : null;
+}
+
+export function findClientByRif(rifFormatted: string, excludeId?: string): Client | null {
+  ensureSqliteSeeded();
+  const db = getDb();
+  const row = excludeId
+    ? (db
+        .prepare('SELECT * FROM clients WHERE LOWER(rif_formatted) = LOWER(?) AND id != ?')
+        .get(rifFormatted, excludeId) as ClientRow | undefined)
+    : (db
+        .prepare('SELECT * FROM clients WHERE LOWER(rif_formatted) = LOWER(?)')
+        .get(rifFormatted) as ClientRow | undefined);
+  return row ? mapClientRow(row) : null;
+}
+
+export function createClient(client: Client): Client {
+  ensureSqliteSeeded();
+  insertClientSync(client);
+  return client;
+}
+
+export function updateClient(client: Client): Client {
+  ensureSqliteSeeded();
+  const db = getDb();
+  db.prepare(
+    `UPDATE clients SET
+      rif_prefix = ?, rif_number = ?, rif_formatted = ?, taxpayer_type = ?,
+      iva_condition = ?, retention_rate = ?, business_name = ?, trade_name = ?,
+      email = ?, phone = ?, state = ?, municipality = ?, city = ?, parish = ?,
+      fiscal_address = ?, postal_code = ?, notes = ?, updated_at = ?
+    WHERE id = ?`
+  ).run(
+    client.rifPrefix,
+    client.rifNumber,
+    client.rifFormatted,
+    client.taxpayerType,
+    client.ivaCondition,
+    client.retentionRate,
+    client.businessName,
+    client.tradeName || '',
+    client.email,
+    client.phone,
+    client.state,
+    client.municipality,
+    client.city,
+    client.parish,
+    client.fiscalAddress,
+    client.postalCode || '',
+    client.notes || '',
+    client.updatedAt,
+    client.id
+  );
+  return client;
+}
+
+export function clientHasInvoices(clientId: string): boolean {
+  ensureSqliteSeeded();
+  const db = getDb();
+  const row = db
+    .prepare('SELECT 1 AS found FROM invoices WHERE client_id = ? LIMIT 1')
+    .get(clientId);
+  return Boolean(row);
+}
+
+export function deleteClient(id: string): void {
+  ensureSqliteSeeded();
+  const db = getDb();
+  db.prepare('DELETE FROM clients WHERE id = ?').run(id);
+}
+
+// --- Catalog Items ---
+interface CatalogItemRow {
+  id: string;
+  code: string;
+  type: string;
+  name: string;
+  description: string;
+  unit: string;
+  price_usd: number;
+  tax_rate: string;
+  track_inventory: number;
+  stock: number;
+  active: number;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapCatalogRow(r: CatalogItemRow): CatalogItem {
+  return {
+    id: r.id,
+    code: r.code,
+    type: r.type as CatalogItemType,
+    name: r.name,
+    description: r.description,
+    unit: r.unit,
+    priceUsd: Number(r.price_usd) || 0,
+    taxRate: r.tax_rate as TaxRateType,
+    trackInventory: Boolean(r.track_inventory),
+    stock: Number(r.stock) || 0,
+    active: Boolean(r.active),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function insertItemSync(item: CatalogItem): void {
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO catalog_items (
+      id, code, type, name, description, unit, price_usd, tax_rate,
+      track_inventory, stock, active, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    item.id,
+    item.code,
+    item.type,
+    item.name,
+    item.description,
+    item.unit,
+    item.priceUsd,
+    item.taxRate,
+    item.trackInventory ? 1 : 0,
+    item.stock,
+    item.active ? 1 : 0,
+    item.createdAt,
+    item.updatedAt
+  );
+}
+
+export function getItems(): CatalogItem[] {
+  ensureSqliteSeeded();
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT * FROM catalog_items ORDER BY created_at DESC')
+    .all() as CatalogItemRow[];
+  return rows.map(mapCatalogRow);
+}
+
+export function getItemById(id: string): CatalogItem | null {
+  ensureSqliteSeeded();
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM catalog_items WHERE id = ?')
+    .get(id) as CatalogItemRow | undefined;
+  return row ? mapCatalogRow(row) : null;
+}
+
+export function createItem(item: CatalogItem): CatalogItem {
+  ensureSqliteSeeded();
+  insertItemSync(item);
+  return item;
+}
+
+export function updateItem(item: CatalogItem): CatalogItem {
+  ensureSqliteSeeded();
+  const db = getDb();
+  db.prepare(
+    `UPDATE catalog_items SET
+      code = ?, type = ?, name = ?, description = ?, unit = ?,
+      price_usd = ?, tax_rate = ?, track_inventory = ?, stock = ?,
+      active = ?, updated_at = ?
+    WHERE id = ?`
+  ).run(
+    item.code,
+    item.type,
+    item.name,
+    item.description,
+    item.unit,
+    item.priceUsd,
+    item.taxRate,
+    item.trackInventory ? 1 : 0,
+    item.stock,
+    item.active ? 1 : 0,
+    item.updatedAt,
+    item.id
+  );
+  return item;
+}
+
+export function deleteItem(id: string): void {
+  ensureSqliteSeeded();
+  const db = getDb();
+  db.prepare('DELETE FROM catalog_items WHERE id = ?').run(id);
+}
+
+// --- Invoices ---
+interface InvoiceRow {
+  id: string;
+  invoice_number: string;
+  control_number: string;
+  issue_date: string;
+  due_date: string;
+  status: string;
+  client_id: string;
+  client_rif: string;
+  client_business_name: string;
+  client_trade_name: string;
+  client_iva_condition: string;
+  client_retention_rate: number;
+  client_fiscal_address: string;
+  client_city: string;
+  client_municipality: string;
+  client_state: string;
+  client_postal_code: string;
+  client_phone: string;
+  client_email: string;
+  payment_condition: string;
+  currency_mode: string;
+  bcv_rate: number;
+  apply_igtf: number;
+  igtf_amount_paid_usd: number;
+  apply_retention: number;
+  ship_reference: string;
+  ship_vessel: string;
+  ship_line: string;
+  ship_voyage_date: string;
+  ship_origin: string;
+  ship_shipper: string;
+  ship_destination: string;
+  ship_consignee: string;
+  ship_packages: string;
+  ship_contents: string;
+  exempt_usd: number;
+  taxable16_usd: number;
+  taxable8_usd: number;
+  iva16_usd: number;
+  iva8_usd: number;
+  total_iva_usd: number;
+  subtotal_usd: number;
+  retention_iva_usd: number;
+  igtf_base_usd: number;
+  igtf_usd: number;
+  total_usd: number;
+  exempt_ves: number;
+  taxable16_ves: number;
+  taxable8_ves: number;
+  iva16_ves: number;
+  iva8_ves: number;
+  total_iva_ves: number;
+  subtotal_ves: number;
+  retention_iva_ves: number;
+  igtf_base_ves: number;
+  igtf_ves: number;
+  total_ves: number;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface InvoiceItemRow {
+  id: string;
+  invoice_id: string;
+  sort_order: number;
+  catalog_item_id: string;
+  code: string;
+  description: string;
+  unit: string;
+  quantity: number;
+  unit_price_usd: number;
+  discount_percent: number;
+  tax_rate: string;
+}
+
+function mapInvoiceRow(r: InvoiceRow, lines: InvoiceLineItem[]): Invoice {
+  return {
+    id: r.id,
+    invoiceNumber: r.invoice_number,
+    controlNumber: r.control_number,
+    issueDate: r.issue_date,
+    dueDate: r.due_date,
+    status: r.status as InvoiceStatus,
+    clientId: r.client_id,
+    clientSnapshot: {
+      rifFormatted: r.client_rif,
+      businessName: r.client_business_name,
+      tradeName: r.client_trade_name,
+      ivaCondition: r.client_iva_condition as IvaCondition,
+      retentionRate: Number(r.client_retention_rate) || 0,
+      fiscalAddress: r.client_fiscal_address,
+      city: r.client_city,
+      municipality: r.client_municipality,
+      state: r.client_state,
+      postalCode: r.client_postal_code,
+      phone: r.client_phone,
+      email: r.client_email,
+    },
+    paymentCondition: r.payment_condition as PaymentCondition,
+    currencyMode: r.currency_mode as CurrencyMode,
+    bcvRate: Number(r.bcv_rate) || 1,
+    applyIgtf: Boolean(r.apply_igtf),
+    igtfAmountPaidUsd: Number(r.igtf_amount_paid_usd) || 0,
+    applyRetention: Boolean(r.apply_retention),
+    shippingDetails: {
+      reference: r.ship_reference,
+      vessel: r.ship_vessel,
+      line: r.ship_line,
+      voyageDate: r.ship_voyage_date,
+      origin: r.ship_origin,
+      shipper: r.ship_shipper,
+      destination: r.ship_destination,
+      consignee: r.ship_consignee,
+      packages: r.ship_packages,
+      contents: r.ship_contents,
+    },
+    items: lines,
+    totals: {
+      exemptUsd: Number(r.exempt_usd) || 0,
+      taxable16Usd: Number(r.taxable16_usd) || 0,
+      taxable8Usd: Number(r.taxable8_usd) || 0,
+      iva16Usd: Number(r.iva16_usd) || 0,
+      iva8Usd: Number(r.iva8_usd) || 0,
+      totalIvaUsd: Number(r.total_iva_usd) || 0,
+      subtotalUsd: Number(r.subtotal_usd) || 0,
+      retentionIvaUsd: Number(r.retention_iva_usd) || 0,
+      igtfBaseUsd: Number(r.igtf_base_usd) || 0,
+      igtfUsd: Number(r.igtf_usd) || 0,
+      totalUsd: Number(r.total_usd) || 0,
+      exemptVes: Number(r.exempt_ves) || 0,
+      taxable16Ves: Number(r.taxable16_ves) || 0,
+      taxable8Ves: Number(r.taxable8_ves) || 0,
+      iva16Ves: Number(r.iva16_ves) || 0,
+      iva8Ves: Number(r.iva8_ves) || 0,
+      totalIvaVes: Number(r.total_iva_ves) || 0,
+      subtotalVes: Number(r.subtotal_ves) || 0,
+      retentionIvaVes: Number(r.retention_iva_ves) || 0,
+      igtfBaseVes: Number(r.igtf_base_ves) || 0,
+      igtfVes: Number(r.igtf_ves) || 0,
+      totalVes: Number(r.total_ves) || 0,
+    },
+    notes: r.notes,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+function insertInvoiceSync(inv: Invoice): void {
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO invoices (
+      id, invoice_number, control_number, issue_date, due_date, status,
+      client_id, client_rif, client_business_name, client_trade_name,
+      client_iva_condition, client_retention_rate, client_fiscal_address,
+      client_city, client_municipality, client_state, client_postal_code,
+      client_phone, client_email, payment_condition, currency_mode, bcv_rate,
+      apply_igtf, igtf_amount_paid_usd, apply_retention,
+      ship_reference, ship_vessel, ship_line, ship_voyage_date, ship_origin,
+      ship_shipper, ship_destination, ship_consignee, ship_packages, ship_contents,
+      exempt_usd, taxable16_usd, taxable8_usd, iva16_usd, iva8_usd,
+      total_iva_usd, subtotal_usd, retention_iva_usd, igtf_base_usd, igtf_usd, total_usd,
+      exempt_ves, taxable16_ves, taxable8_ves, iva16_ves, iva8_ves,
+      total_iva_ves, subtotal_ves, retention_iva_ves, igtf_base_ves, igtf_ves, total_ves,
+      notes, created_at, updated_at
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+    )`
+  ).run(
+    inv.id,
+    inv.invoiceNumber,
+    inv.controlNumber,
+    inv.issueDate,
+    inv.dueDate,
+    inv.status,
+    inv.clientId,
+    inv.clientSnapshot.rifFormatted,
+    inv.clientSnapshot.businessName,
+    inv.clientSnapshot.tradeName || '',
+    inv.clientSnapshot.ivaCondition,
+    inv.clientSnapshot.retentionRate,
+    inv.clientSnapshot.fiscalAddress,
+    inv.clientSnapshot.city,
+    inv.clientSnapshot.municipality,
+    inv.clientSnapshot.state,
+    inv.clientSnapshot.postalCode || '',
+    inv.clientSnapshot.phone,
+    inv.clientSnapshot.email,
+    inv.paymentCondition,
+    inv.currencyMode,
+    inv.bcvRate,
+    inv.applyIgtf ? 1 : 0,
+    inv.igtfAmountPaidUsd,
+    inv.applyRetention ? 1 : 0,
+    inv.shippingDetails?.reference || '',
+    inv.shippingDetails?.vessel || '',
+    inv.shippingDetails?.line || '',
+    inv.shippingDetails?.voyageDate || '',
+    inv.shippingDetails?.origin || '',
+    inv.shippingDetails?.shipper || '',
+    inv.shippingDetails?.destination || '',
+    inv.shippingDetails?.consignee || '',
+    inv.shippingDetails?.packages || '',
+    inv.shippingDetails?.contents || '',
+    inv.totals.exemptUsd,
+    inv.totals.taxable16Usd,
+    inv.totals.taxable8Usd,
+    inv.totals.iva16Usd,
+    inv.totals.iva8Usd,
+    inv.totals.totalIvaUsd,
+    inv.totals.subtotalUsd,
+    inv.totals.retentionIvaUsd,
+    inv.totals.igtfBaseUsd,
+    inv.totals.igtfUsd,
+    inv.totals.totalUsd,
+    inv.totals.exemptVes,
+    inv.totals.taxable16Ves,
+    inv.totals.taxable8Ves,
+    inv.totals.iva16Ves,
+    inv.totals.iva8Ves,
+    inv.totals.totalIvaVes,
+    inv.totals.subtotalVes,
+    inv.totals.retentionIvaVes,
+    inv.totals.igtfBaseVes,
+    inv.totals.igtfVes,
+    inv.totals.totalVes,
+    inv.notes || '',
+    inv.createdAt,
+    inv.updatedAt
+  );
+
+  const lineStmt = db.prepare(
+    `INSERT INTO invoice_items (
+      id, invoice_id, sort_order, catalog_item_id, code, description,
+      unit, quantity, unit_price_usd, discount_percent, tax_rate
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+
+  inv.items.forEach((line, idx) => {
+    lineStmt.run(
+      line.id,
+      inv.id,
+      idx,
+      line.catalogItemId || '',
+      line.code,
+      line.description,
+      line.unit,
+      line.quantity,
+      line.unitPriceUsd,
+      line.discountPercent || 0,
+      line.taxRate
+    );
+  });
+}
+
+export function getInvoices(): Invoice[] {
+  ensureSqliteSeeded();
+  const db = getDb();
+  const invRows = db
+    .prepare('SELECT * FROM invoices ORDER BY created_at DESC')
+    .all() as InvoiceRow[];
+  const lineRows = db
+    .prepare('SELECT * FROM invoice_items ORDER BY sort_order ASC')
+    .all() as InvoiceItemRow[];
+
+  const linesByInvoice = new Map<string, InvoiceLineItem[]>();
+  for (const r of lineRows) {
     const line: InvoiceLineItem = {
       id: r.id,
-      catalogItemId: r.catalogItemId || undefined,
-      code: r.code || '',
-      description: r.description || '',
-      unit: r.unit || 'Unidad',
+      catalogItemId: r.catalog_item_id || undefined,
+      code: r.code,
+      description: r.description,
+      unit: r.unit,
       quantity: Number(r.quantity) || 0,
-      unitPriceUsd: Number(r.unitPriceUsd) || 0,
-      discountPercent: Number(r.discountPercent) || 0,
-      taxRate: (r.taxRate || '16') as TaxRateType,
+      unitPriceUsd: Number(r.unit_price_usd) || 0,
+      discountPercent: Number(r.discount_percent) || 0,
+      taxRate: r.tax_rate as TaxRateType,
     };
-    const arr = itemsByInvoice.get(r.invoiceId) || [];
+    const arr = linesByInvoice.get(r.invoice_id) || [];
     arr.push(line);
-    itemsByInvoice.set(r.invoiceId, arr);
+    linesByInvoice.set(r.invoice_id, arr);
   }
 
-  return parseCsv(invoicesText).map((r) => ({
+  return invRows.map((r) => mapInvoiceRow(r, linesByInvoice.get(r.id) || []));
+}
+
+export function getInvoiceById(id: string): Invoice | null {
+  ensureSqliteSeeded();
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM invoices WHERE id = ?')
+    .get(id) as InvoiceRow | undefined;
+  if (!row) return null;
+
+  const lineRows = db
+    .prepare('SELECT * FROM invoice_items WHERE invoice_id = ? ORDER BY sort_order ASC')
+    .all(id) as InvoiceItemRow[];
+
+  const lines: InvoiceLineItem[] = lineRows.map((r) => ({
     id: r.id,
-    invoiceNumber: r.invoiceNumber || '',
-    controlNumber: r.controlNumber || '',
-    issueDate: r.issueDate || '',
-    dueDate: r.dueDate || '',
-    status: (r.status || 'Emitida') as InvoiceStatus,
-    clientId: r.clientId || '',
-    clientSnapshot: {
-      rifFormatted: r.clientRif || '',
-      businessName: r.clientBusinessName || '',
-      tradeName: r.clientTradeName || '',
-      ivaCondition: (r.clientIvaCondition || 'Contribuyente Ordinario') as IvaCondition,
-      retentionRate: Number(r.clientRetentionRate) || 0,
-      fiscalAddress: r.clientFiscalAddress || '',
-      city: r.clientCity || '',
-      municipality: r.clientMunicipality || '',
-      state: r.clientState || '',
-      postalCode: r.clientPostalCode || '',
-      phone: r.clientPhone || '',
-      email: r.clientEmail || '',
-    },
-    paymentCondition: (r.paymentCondition || 'Contado') as PaymentCondition,
-    currencyMode: (r.currencyMode || 'VES') as CurrencyMode,
-    bcvRate: Number(r.bcvRate) || 1,
-    applyIgtf: r.applyIgtf === 'true',
-    igtfAmountPaidUsd: Number(r.igtfAmountPaidUsd) || 0,
-    applyRetention: r.applyRetention === 'true',
-    shippingDetails: {
-      reference: r.shipReference || '',
-      vessel: r.shipVessel || '',
-      line: r.shipLine || '',
-      voyageDate: r.shipVoyageDate || '',
-      origin: r.shipOrigin || '',
-      shipper: r.shipShipper || '',
-      destination: r.shipDestination || '',
-      consignee: r.shipConsignee || '',
-      packages: r.shipPackages || '',
-      contents: r.shipContents || '',
-    },
-    items: itemsByInvoice.get(r.id) || [],
-    totals: {
-      exemptUsd: Number(r.exemptUsd) || 0,
-      taxable16Usd: Number(r.taxable16Usd) || 0,
-      taxable8Usd: Number(r.taxable8Usd) || 0,
-      iva16Usd: Number(r.iva16Usd) || 0,
-      iva8Usd: Number(r.iva8Usd) || 0,
-      totalIvaUsd: Number(r.totalIvaUsd) || 0,
-      subtotalUsd: Number(r.subtotalUsd) || 0,
-      retentionIvaUsd: Number(r.retentionIvaUsd) || 0,
-      igtfBaseUsd: Number(r.igtfBaseUsd) || 0,
-      igtfUsd: Number(r.igtfUsd) || 0,
-      totalUsd: Number(r.totalUsd) || 0,
-      exemptVes: Number(r.exemptVes) || 0,
-      taxable16Ves: Number(r.taxable16Ves) || 0,
-      taxable8Ves: Number(r.taxable8Ves) || 0,
-      iva16Ves: Number(r.iva16Ves) || 0,
-      iva8Ves: Number(r.iva8Ves) || 0,
-      totalIvaVes: Number(r.totalIvaVes) || 0,
-      subtotalVes: Number(r.subtotalVes) || 0,
-      retentionIvaVes: Number(r.retentionIvaVes) || 0,
-      igtfBaseVes: Number(r.igtfBaseVes) || 0,
-      igtfVes: Number(r.igtfVes) || 0,
-      totalVes: Number(r.totalVes) || 0,
-    },
-    notes: r.notes || '',
-    createdAt: r.createdAt || '',
-    updatedAt: r.updatedAt || '',
+    catalogItemId: r.catalog_item_id || undefined,
+    code: r.code,
+    description: r.description,
+    unit: r.unit,
+    quantity: Number(r.quantity) || 0,
+    unitPriceUsd: Number(r.unit_price_usd) || 0,
+    discountPercent: Number(r.discount_percent) || 0,
+    taxRate: r.tax_rate as TaxRateType,
   }));
+
+  return mapInvoiceRow(row, lines);
 }
 
-let cachedDb: BillingDatabase | null = null;
+export function createInvoice(
+  inv: Invoice,
+  options: { incrementInvoiceSeq: boolean; incrementControlSeq: boolean }
+): Invoice {
+  ensureSqliteSeeded();
+  const db = getDb();
 
-async function fileExists(p: string): Promise<boolean> {
-  try {
-    await fs.access(p);
-    return true;
-  } catch {
-    return false;
-  }
-}
+  const tx = db.transaction(() => {
+    insertInvoiceSync(inv);
 
-export async function loadDatabase(): Promise<BillingDatabase> {
-  if (cachedDb) return cachedDb;
-  await fs.mkdir(DATA_DIR, { recursive: true });
-
-  const csvReady =
-    (await fileExists(CSV_PATHS.settings)) &&
-    (await fileExists(CSV_PATHS.clients)) &&
-    (await fileExists(CSV_PATHS.items)) &&
-    (await fileExists(CSV_PATHS.invoices)) &&
-    (await fileExists(CSV_PATHS.invoiceItems));
-
-  if (csvReady) {
-    const [settingsText, clientsText, itemsText, invoicesText, invoiceItemsText] =
-      await Promise.all([
-        fs.readFile(CSV_PATHS.settings, 'utf-8'),
-        fs.readFile(CSV_PATHS.clients, 'utf-8'),
-        fs.readFile(CSV_PATHS.items, 'utf-8'),
-        fs.readFile(CSV_PATHS.invoices, 'utf-8'),
-        fs.readFile(CSV_PATHS.invoiceItems, 'utf-8'),
-      ]);
-
-    cachedDb = {
-      settings: parseSettingsCsv(settingsText),
-      clients: parseClientsCsv(clientsText),
-      items: parseItemsCsv(itemsText),
-      invoices: parseInvoicesCsv(invoicesText, invoiceItemsText),
-    };
-    return cachedDb;
-  }
-
-  // Migrate from legacy JSON if present, otherwise seed fresh data into CSV files
-  let initialDb: BillingDatabase;
-  if (await fileExists(LEGACY_JSON_PATH)) {
-    const raw = await fs.readFile(LEGACY_JSON_PATH, 'utf-8');
-    initialDb = JSON.parse(raw) as BillingDatabase;
-    if (!initialDb.settings.printerAuth) {
-      initialDb.settings.printerAuth = { ...DEFAULT_PRINTER_AUTH };
+    if (options.incrementInvoiceSeq) {
+      db.prepare(
+        "UPDATE settings SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'nextInvoiceNumber'"
+      ).run();
     }
-    await saveDatabase(initialDb);
-    await fs.unlink(LEGACY_JSON_PATH).catch(() => {});
-  } else {
-    initialDb = createSeedDatabase();
-    await saveDatabase(initialDb);
-  }
+    if (options.incrementControlSeq) {
+      db.prepare(
+        "UPDATE settings SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) WHERE key = 'nextControlNumber'"
+      ).run();
+    }
 
-  return initialDb;
+    if (inv.status !== 'Borrador' && inv.status !== 'Anulada') {
+      const deductStmt = db.prepare(
+        'UPDATE catalog_items SET stock = MAX(0, stock - ?), updated_at = ? WHERE id = ? AND track_inventory = 1'
+      );
+      for (const line of inv.items) {
+        if (line.catalogItemId) {
+          deductStmt.run(line.quantity, inv.updatedAt, line.catalogItemId);
+        }
+      }
+    }
+  });
+
+  tx();
+  return inv;
 }
 
-export async function saveDatabase(db: BillingDatabase): Promise<void> {
-  cachedDb = db;
-  await fs.mkdir(DATA_DIR, { recursive: true });
+export function updateInvoice(inv: Invoice): Invoice {
+  ensureSqliteSeeded();
+  const db = getDb();
 
-  const settingsCsv = serializeSettingsCsv(db.settings);
-  const clientsCsv = serializeClientsCsv(db.clients);
-  const itemsCsv = serializeItemsCsv(db.items);
-  const { invoicesCsv, itemsCsv: invoiceItemsCsv } = serializeInvoicesCsv(db.invoices);
+  const tx = db.transaction(() => {
+    db.prepare(
+      `UPDATE invoices SET
+        invoice_number = ?, control_number = ?, issue_date = ?, due_date = ?, status = ?,
+        client_id = ?, client_rif = ?, client_business_name = ?, client_trade_name = ?,
+        client_iva_condition = ?, client_retention_rate = ?, client_fiscal_address = ?,
+        client_city = ?, client_municipality = ?, client_state = ?, client_postal_code = ?,
+        client_phone = ?, client_email = ?, payment_condition = ?, currency_mode = ?, bcv_rate = ?,
+        apply_igtf = ?, igtf_amount_paid_usd = ?, apply_retention = ?,
+        ship_reference = ?, ship_vessel = ?, ship_line = ?, ship_voyage_date = ?, ship_origin = ?,
+        ship_shipper = ?, ship_destination = ?, ship_consignee = ?, ship_packages = ?, ship_contents = ?,
+        exempt_usd = ?, taxable16_usd = ?, taxable8_usd = ?, iva16_usd = ?, iva8_usd = ?,
+        total_iva_usd = ?, subtotal_usd = ?, retention_iva_usd = ?, igtf_base_usd = ?, igtf_usd = ?, total_usd = ?,
+        exempt_ves = ?, taxable16_ves = ?, taxable8_ves = ?, iva16_ves = ?, iva8_ves = ?,
+        total_iva_ves = ?, subtotal_ves = ?, retention_iva_ves = ?, igtf_base_ves = ?, igtf_ves = ?, total_ves = ?,
+        notes = ?, updated_at = ?
+      WHERE id = ?`
+    ).run(
+      inv.invoiceNumber,
+      inv.controlNumber,
+      inv.issueDate,
+      inv.dueDate,
+      inv.status,
+      inv.clientId,
+      inv.clientSnapshot.rifFormatted,
+      inv.clientSnapshot.businessName,
+      inv.clientSnapshot.tradeName || '',
+      inv.clientSnapshot.ivaCondition,
+      inv.clientSnapshot.retentionRate,
+      inv.clientSnapshot.fiscalAddress,
+      inv.clientSnapshot.city,
+      inv.clientSnapshot.municipality,
+      inv.clientSnapshot.state,
+      inv.clientSnapshot.postalCode || '',
+      inv.clientSnapshot.phone,
+      inv.clientSnapshot.email,
+      inv.paymentCondition,
+      inv.currencyMode,
+      inv.bcvRate,
+      inv.applyIgtf ? 1 : 0,
+      inv.igtfAmountPaidUsd,
+      inv.applyRetention ? 1 : 0,
+      inv.shippingDetails?.reference || '',
+      inv.shippingDetails?.vessel || '',
+      inv.shippingDetails?.line || '',
+      inv.shippingDetails?.voyageDate || '',
+      inv.shippingDetails?.origin || '',
+      inv.shippingDetails?.shipper || '',
+      inv.shippingDetails?.destination || '',
+      inv.shippingDetails?.consignee || '',
+      inv.shippingDetails?.packages || '',
+      inv.shippingDetails?.contents || '',
+      inv.totals.exemptUsd,
+      inv.totals.taxable16Usd,
+      inv.totals.taxable8Usd,
+      inv.totals.iva16Usd,
+      inv.totals.iva8Usd,
+      inv.totals.totalIvaUsd,
+      inv.totals.subtotalUsd,
+      inv.totals.retentionIvaUsd,
+      inv.totals.igtfBaseUsd,
+      inv.totals.igtfUsd,
+      inv.totals.totalUsd,
+      inv.totals.exemptVes,
+      inv.totals.taxable16Ves,
+      inv.totals.taxable8Ves,
+      inv.totals.iva16Ves,
+      inv.totals.iva8Ves,
+      inv.totals.totalIvaVes,
+      inv.totals.subtotalVes,
+      inv.totals.retentionIvaVes,
+      inv.totals.igtfBaseVes,
+      inv.totals.igtfVes,
+      inv.totals.totalVes,
+      inv.notes || '',
+      inv.updatedAt,
+      inv.id
+    );
 
-  await Promise.all([
-    atomicWriteFile(CSV_PATHS.settings, settingsCsv),
-    atomicWriteFile(CSV_PATHS.clients, clientsCsv),
-    atomicWriteFile(CSV_PATHS.items, itemsCsv),
-    atomicWriteFile(CSV_PATHS.invoices, invoicesCsv),
-    atomicWriteFile(CSV_PATHS.invoiceItems, invoiceItemsCsv),
-  ]);
+    db.prepare('DELETE FROM invoice_items WHERE invoice_id = ?').run(inv.id);
+
+    const lineStmt = db.prepare(
+      `INSERT INTO invoice_items (
+        id, invoice_id, sort_order, catalog_item_id, code, description,
+        unit, quantity, unit_price_usd, discount_percent, tax_rate
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+
+    inv.items.forEach((line, idx) => {
+      lineStmt.run(
+        line.id,
+        inv.id,
+        idx,
+        line.catalogItemId || '',
+        line.code,
+        line.description,
+        line.unit,
+        line.quantity,
+        line.unitPriceUsd,
+        line.discountPercent || 0,
+        line.taxRate
+      );
+    });
+  });
+
+  tx();
+  return inv;
+}
+
+export function updateInvoiceStatus(id: string, status: InvoiceStatus): Invoice | null {
+  ensureSqliteSeeded();
+  const db = getDb();
+  const updatedAt = new Date().toISOString();
+  const info = db
+    .prepare('UPDATE invoices SET status = ?, updated_at = ? WHERE id = ?')
+    .run(status, updatedAt, id);
+  if (info.changes === 0) return null;
+  return getInvoiceById(id);
+}
+
+export function deleteInvoice(id: string): void {
+  ensureSqliteSeeded();
+  const db = getDb();
+  db.prepare('DELETE FROM invoices WHERE id = ?').run(id);
+}
+
+// --- Dynamic CSV Export from SQLite ---
+export function exportEntityCsv(
+  entity: string
+): { filename: string; content: string } | null {
+  ensureSqliteSeeded();
+
+  if (entity === 'clientes') {
+    const clients = getClients();
+    const headers = [
+      'id',
+      'rifPrefix',
+      'rifNumber',
+      'rifFormatted',
+      'taxpayerType',
+      'ivaCondition',
+      'retentionRate',
+      'businessName',
+      'tradeName',
+      'email',
+      'phone',
+      'state',
+      'municipality',
+      'city',
+      'parish',
+      'fiscalAddress',
+      'postalCode',
+      'notes',
+      'createdAt',
+      'updatedAt',
+    ];
+    return {
+      filename: 'clientes.csv',
+      content: serializeCsv(
+        headers,
+        clients.map((c) => ({ ...c }))
+      ),
+    };
+  }
+
+  if (entity === 'productos') {
+    const items = getItems();
+    const headers = [
+      'id',
+      'code',
+      'type',
+      'name',
+      'description',
+      'unit',
+      'priceUsd',
+      'taxRate',
+      'trackInventory',
+      'stock',
+      'active',
+      'createdAt',
+      'updatedAt',
+    ];
+    return {
+      filename: 'productos.csv',
+      content: serializeCsv(
+        headers,
+        items.map((i) => ({ ...i }))
+      ),
+    };
+  }
+
+  if (entity === 'facturas') {
+    const invoices = getInvoices();
+    const headers = [
+      'id',
+      'invoiceNumber',
+      'controlNumber',
+      'issueDate',
+      'dueDate',
+      'status',
+      'clientId',
+      'clientRif',
+      'clientBusinessName',
+      'paymentCondition',
+      'currencyMode',
+      'bcvRate',
+      'subtotalUsd',
+      'totalIvaUsd',
+      'retentionIvaUsd',
+      'igtfUsd',
+      'totalUsd',
+      'subtotalVes',
+      'totalIvaVes',
+      'totalVes',
+      'notes',
+    ];
+    return {
+      filename: 'facturas.csv',
+      content: serializeCsv(
+        headers,
+        invoices.map((inv) => ({
+          id: inv.id,
+          invoiceNumber: inv.invoiceNumber,
+          controlNumber: inv.controlNumber,
+          issueDate: inv.issueDate,
+          dueDate: inv.dueDate,
+          status: inv.status,
+          clientId: inv.clientId,
+          clientRif: inv.clientSnapshot.rifFormatted,
+          clientBusinessName: inv.clientSnapshot.businessName,
+          paymentCondition: inv.paymentCondition,
+          currencyMode: inv.currencyMode,
+          bcvRate: inv.bcvRate,
+          subtotalUsd: inv.totals.subtotalUsd,
+          totalIvaUsd: inv.totals.totalIvaUsd,
+          retentionIvaUsd: inv.totals.retentionIvaUsd,
+          igtfUsd: inv.totals.igtfUsd,
+          totalUsd: inv.totals.totalUsd,
+          subtotalVes: inv.totals.subtotalVes,
+          totalIvaVes: inv.totals.totalIvaVes,
+          totalVes: inv.totals.totalVes,
+          notes: inv.notes || '',
+        }))
+      ),
+    };
+  }
+
+  return null;
 }

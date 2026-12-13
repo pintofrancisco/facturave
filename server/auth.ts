@@ -1,12 +1,12 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
+import fs from 'node:fs';
 import path from 'node:path';
 import type { NextFunction, Request, Response } from 'express';
-import { parseCsv, serializeCsv } from './csv.ts';
+import { parseCsv } from './csv.ts';
+import { getDb } from './db.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
-const USERS_CSV_PATH = path.join(DATA_DIR, 'usuarios.csv');
-const USER_HEADERS = ['id', 'username', 'passwordHash', 'role', 'createdAt'];
+const LEGACY_USERS_CSV_PATH = path.join(DATA_DIR, 'usuarios.csv');
 
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
@@ -70,37 +70,110 @@ export function verifyPassword(password: string, storedHash: string): boolean {
   }
 }
 
-async function loadUsersCsv(): Promise<AuthUserRecord[]> {
-  await fs.mkdir(DATA_DIR, { recursive: true });
+function migrateLegacyUsersIfNeeded(): void {
+  const db = getDb();
+  const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number };
+  if (countRow.cnt > 0) return;
+  if (!fs.existsSync(LEGACY_USERS_CSV_PATH)) return;
+
   try {
-    const raw = await fs.readFile(USERS_CSV_PATH, 'utf-8');
-    return parseCsv(raw).map((r) => ({
-      id: r.id,
-      username: r.username,
-      passwordHash: r.passwordHash,
-      role: 'admin',
-      createdAt: r.createdAt,
-    }));
+    const raw = fs.readFileSync(LEGACY_USERS_CSV_PATH, 'utf-8');
+    const rows = parseCsv(raw);
+    if (rows.length === 0) return;
+
+    const insertStmt = db.prepare(
+      'INSERT OR IGNORE INTO users (id, username, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)'
+    );
+    const tx = db.transaction((items: Record<string, string>[]) => {
+      for (const r of items) {
+        if (!r.username || !r.passwordHash) continue;
+        insertStmt.run(
+          r.id || `usr-${crypto.randomUUID().slice(0, 8)}`,
+          r.username,
+          r.passwordHash,
+          r.role || 'admin',
+          r.createdAt || new Date().toISOString()
+        );
+      }
+    });
+    tx(rows);
   } catch {
-    return [];
+    // ignore malformed legacy file
   }
 }
 
-async function saveUsersCsv(users: AuthUserRecord[]): Promise<void> {
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  const csv = serializeCsv(
-    USER_HEADERS,
-    users.map((u) => ({
-      id: u.id,
-      username: u.username,
-      passwordHash: u.passwordHash,
-      role: u.role,
-      createdAt: u.createdAt,
-    }))
-  );
-  const tmpPath = `${USERS_CSV_PATH}.${Date.now()}.tmp`;
-  await fs.writeFile(tmpPath, csv, 'utf-8');
-  await fs.rename(tmpPath, USERS_CSV_PATH);
+function listUsers(): AuthUserRecord[] {
+  migrateLegacyUsersIfNeeded();
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT id, username, password_hash, role, created_at FROM users')
+    .all() as Array<{
+    id: string;
+    username: string;
+    password_hash: string;
+    role: string;
+    created_at: string;
+  }>;
+
+  return rows.map((r) => ({
+    id: r.id,
+    username: r.username,
+    passwordHash: r.password_hash,
+    role: 'admin',
+    createdAt: r.created_at,
+  }));
+}
+
+function findUserByUsername(username: string): AuthUserRecord | null {
+  migrateLegacyUsersIfNeeded();
+  const db = getDb();
+  const row = db
+    .prepare(
+      'SELECT id, username, password_hash, role, created_at FROM users WHERE LOWER(username) = LOWER(?)'
+    )
+    .get(username) as
+    | {
+        id: string;
+        username: string;
+        password_hash: string;
+        role: string;
+        created_at: string;
+      }
+    | undefined;
+
+  if (!row) return null;
+  return {
+    id: row.id,
+    username: row.username,
+    passwordHash: row.password_hash,
+    role: 'admin',
+    createdAt: row.created_at,
+  };
+}
+
+function findUserById(id: string): AuthUserRecord | null {
+  migrateLegacyUsersIfNeeded();
+  const db = getDb();
+  const row = db
+    .prepare('SELECT id, username, password_hash, role, created_at FROM users WHERE id = ?')
+    .get(id) as
+    | {
+        id: string;
+        username: string;
+        password_hash: string;
+        role: string;
+        created_at: string;
+      }
+    | undefined;
+
+  if (!row) return null;
+  return {
+    id: row.id,
+    username: row.username,
+    passwordHash: row.password_hash,
+    role: 'admin',
+    createdAt: row.created_at,
+  };
 }
 
 export function issueSessionToken(user: { id: string; username: string; role: 'admin' }): string {
@@ -193,7 +266,7 @@ export async function getAuthStatusHandler(_req: Request, res: Response): Promis
     res.json({ configured: true, envManaged: true });
     return;
   }
-  const users = await loadUsersCsv();
+  const users = listUsers();
   res.json({ configured: users.length > 0, envManaged: false });
 }
 
@@ -205,7 +278,7 @@ export async function setupAdminHandler(req: Request, res: Response): Promise<vo
     return;
   }
 
-  const existing = await loadUsersCsv();
+  const existing = listUsers();
   if (existing.length > 0) {
     res.status(409).json({
       error: 'El usuario administrador ya fue configurado. Utilice el formulario de inicio de sesión.',
@@ -240,7 +313,11 @@ export async function setupAdminHandler(req: Request, res: Response): Promise<vo
     createdAt: new Date().toISOString(),
   };
 
-  await saveUsersCsv([record]);
+  const db = getDb();
+  db.prepare(
+    'INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)'
+  ).run(record.id, record.username, record.passwordHash, record.role, record.createdAt);
+
   const token = issueSessionToken({ id: record.id, username: record.username, role: 'admin' });
   res.status(201).json({
     token,
@@ -291,7 +368,7 @@ export async function loginHandler(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  const users = await loadUsersCsv();
+  const users = listUsers();
   if (users.length === 0) {
     res.status(409).json({
       error: 'No hay administrador configurado. Complete la configuración inicial primero.',
@@ -299,7 +376,7 @@ export async function loginHandler(req: Request, res: Response): Promise<void> {
     return;
   }
 
-  const matched = users.find((u) => u.username.toLowerCase() === cleanUser.toLowerCase());
+  const matched = findUserByUsername(cleanUser);
   if (!matched || !verifyPassword(password, matched.passwordHash)) {
     recordFailedAttempt(ip);
     res.status(401).json({ error: 'Usuario o contraseña incorrectos.' });
@@ -365,17 +442,16 @@ export async function changePasswordHandler(
     return;
   }
 
-  const users = await loadUsersCsv();
-  const idx = users.findIndex((u) => u.id === req.user?.sub);
-  if (idx === -1 || !verifyPassword(currentPassword, users[idx].passwordHash)) {
+  const user = findUserById(req.user.sub);
+  if (!user || !verifyPassword(currentPassword, user.passwordHash)) {
     res.status(401).json({ error: 'La contraseña actual es incorrecta.' });
     return;
   }
 
-  users[idx] = {
-    ...users[idx],
-    passwordHash: hashPassword(newPassword),
-  };
-  await saveUsersCsv(users);
+  const db = getDb();
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(
+    hashPassword(newPassword),
+    user.id
+  );
   res.json({ ok: true });
 }

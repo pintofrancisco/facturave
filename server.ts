@@ -1,10 +1,9 @@
 import 'dotenv/config';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { CSV_PATHS, loadDatabase, saveDatabase } from './server/store.ts';
+import * as store from './server/store.ts';
 import {
   changePasswordHandler,
   getAuthStatusHandler,
@@ -25,12 +24,14 @@ import type {
 } from './src/types/billing.ts';
 
 async function startServer() {
+  store.ensureSqliteSeeded();
+
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({ ok: true, storage: 'sqlite' });
   });
 
   // --- Public Auth Routes ---
@@ -46,38 +47,40 @@ async function startServer() {
   app.post('/api/auth/change-password', changePasswordHandler);
 
   // --- Company Settings & BCV Rate ---
-  app.get('/api/settings', async (_req, res) => {
-    const db = await loadDatabase();
-    res.json(db.settings);
+  app.get('/api/settings', (_req, res) => {
+    res.json(store.getSettings());
   });
 
-  app.put('/api/settings', async (req, res) => {
-    const db = await loadDatabase();
+  app.put('/api/settings', (req, res) => {
+    const current = store.getSettings();
     const payload = req.body as Partial<CompanySettings>;
     const updated: CompanySettings = {
-      ...db.settings,
+      ...current,
       ...payload,
-      bcvRate: Math.max(0.01, Number(payload.bcvRate ?? db.settings.bcvRate)),
-      nextInvoiceNumber: Math.max(1, Number(payload.nextInvoiceNumber ?? db.settings.nextInvoiceNumber)),
-      nextControlNumber: Math.max(1, Number(payload.nextControlNumber ?? db.settings.nextControlNumber)),
+      bcvRate: Math.max(0.01, Number(payload.bcvRate ?? current.bcvRate)),
+      nextInvoiceNumber: Math.max(
+        1,
+        Number(payload.nextInvoiceNumber ?? current.nextInvoiceNumber)
+      ),
+      nextControlNumber: Math.max(
+        1,
+        Number(payload.nextControlNumber ?? current.nextControlNumber)
+      ),
       bcvUpdatedAt:
-        payload.bcvRate && payload.bcvRate !== db.settings.bcvRate
+        payload.bcvRate && payload.bcvRate !== current.bcvRate
           ? new Date().toISOString().slice(0, 10)
-          : db.settings.bcvUpdatedAt,
+          : current.bcvUpdatedAt,
     };
-    db.settings = updated;
-    await saveDatabase(db);
-    res.json(updated);
+    const saved = store.saveSettings(updated);
+    res.json(saved);
   });
 
   // --- Clients (Venezuelan Fiscal Data) ---
-  app.get('/api/clients', async (_req, res) => {
-    const db = await loadDatabase();
-    res.json(db.clients);
+  app.get('/api/clients', (_req, res) => {
+    res.json(store.getClients());
   });
 
-  app.post('/api/clients', async (req, res) => {
-    const db = await loadDatabase();
+  app.post('/api/clients', (req, res) => {
     const body = req.body as Partial<Client>;
     if (!body.businessName?.trim() || !body.rifPrefix || !body.rifNumber?.trim()) {
       res.status(400).json({ error: 'Razón social y RIF/Cédula son obligatorios.' });
@@ -90,11 +93,11 @@ async function startServer() {
       return;
     }
 
-    const duplicate = db.clients.find(
-      (c) => c.rifFormatted.toUpperCase() === rifCheck.formatted.toUpperCase()
-    );
+    const duplicate = store.findClientByRif(rifCheck.formatted);
     if (duplicate) {
-      res.status(409).json({ error: `Ya existe un cliente registrado con el RIF ${rifCheck.formatted}.` });
+      res
+        .status(409)
+        .json({ error: `Ya existe un cliente registrado con el RIF ${rifCheck.formatted}.` });
       return;
     }
 
@@ -125,21 +128,17 @@ async function startServer() {
       updatedAt: now,
     };
 
-    db.clients.unshift(client);
-    await saveDatabase(db);
-    res.status(201).json(client);
+    res.status(201).json(store.createClient(client));
   });
 
-  app.put('/api/clients/:id', async (req, res) => {
-    const db = await loadDatabase();
-    const index = db.clients.findIndex((c) => c.id === req.params.id);
-    if (index === -1) {
+  app.put('/api/clients/:id', (req, res) => {
+    const existing = store.getClientById(req.params.id);
+    if (!existing) {
       res.status(404).json({ error: 'Cliente no encontrado.' });
       return;
     }
 
     const body = req.body as Partial<Client>;
-    const existing = db.clients[index];
     const prefix = body.rifPrefix || existing.rifPrefix;
     const rawNumber = body.rifNumber ?? existing.rifNumber;
     const rifCheck = formatRifInput(prefix, rawNumber);
@@ -148,13 +147,11 @@ async function startServer() {
       return;
     }
 
-    const duplicate = db.clients.find(
-      (c) =>
-        c.id !== existing.id &&
-        c.rifFormatted.toUpperCase() === rifCheck.formatted.toUpperCase()
-    );
+    const duplicate = store.findClientByRif(rifCheck.formatted, existing.id);
     if (duplicate) {
-      res.status(409).json({ error: `Otro cliente ya utiliza el RIF ${rifCheck.formatted}.` });
+      res
+        .status(409)
+        .json({ error: `Otro cliente ya utiliza el RIF ${rifCheck.formatted}.` });
       return;
     }
 
@@ -174,36 +171,31 @@ async function startServer() {
       updatedAt: new Date().toISOString(),
     };
 
-    db.clients[index] = updated;
-    await saveDatabase(db);
-    res.json(updated);
+    res.json(store.updateClient(updated));
   });
 
-  app.delete('/api/clients/:id', async (req, res) => {
-    const db = await loadDatabase();
-    const hasInvoices = db.invoices.some((inv) => inv.clientId === req.params.id);
-    if (hasInvoices) {
+  app.delete('/api/clients/:id', (req, res) => {
+    if (store.clientHasInvoices(req.params.id)) {
       res.status(400).json({
         error: 'No se puede eliminar un cliente con facturas emitidas o asociadas.',
       });
       return;
     }
-    db.clients = db.clients.filter((c) => c.id !== req.params.id);
-    await saveDatabase(db);
+    store.deleteClient(req.params.id);
     res.json({ ok: true });
   });
 
   // --- Catalog Items (Products & Services) ---
-  app.get('/api/items', async (_req, res) => {
-    const db = await loadDatabase();
-    res.json(db.items);
+  app.get('/api/items', (_req, res) => {
+    res.json(store.getItems());
   });
 
-  app.post('/api/items', async (req, res) => {
-    const db = await loadDatabase();
+  app.post('/api/items', (req, res) => {
     const body = req.body as Partial<CatalogItem>;
     if (!body.name?.trim() || !body.code?.trim()) {
-      res.status(400).json({ error: 'Código y nombre del producto o servicio son obligatorios.' });
+      res
+        .status(400)
+        .json({ error: 'Código y nombre del producto o servicio son obligatorios.' });
       return;
     }
     const now = new Date().toISOString();
@@ -222,19 +214,15 @@ async function startServer() {
       createdAt: now,
       updatedAt: now,
     };
-    db.items.unshift(item);
-    await saveDatabase(db);
-    res.status(201).json(item);
+    res.status(201).json(store.createItem(item));
   });
 
-  app.put('/api/items/:id', async (req, res) => {
-    const db = await loadDatabase();
-    const index = db.items.findIndex((i) => i.id === req.params.id);
-    if (index === -1) {
+  app.put('/api/items/:id', (req, res) => {
+    const existing = store.getItemById(req.params.id);
+    if (!existing) {
       res.status(404).json({ error: 'Producto o servicio no encontrado.' });
       return;
     }
-    const existing = db.items[index];
     const body = req.body as Partial<CatalogItem>;
     const updated: CatalogItem = {
       ...existing,
@@ -244,27 +232,21 @@ async function startServer() {
       stock: Math.max(0, Number(body.stock ?? existing.stock)),
       updatedAt: new Date().toISOString(),
     };
-    db.items[index] = updated;
-    await saveDatabase(db);
-    res.json(updated);
+    res.json(store.updateItem(updated));
   });
 
-  app.delete('/api/items/:id', async (req, res) => {
-    const db = await loadDatabase();
-    db.items = db.items.filter((i) => i.id !== req.params.id);
-    await saveDatabase(db);
+  app.delete('/api/items/:id', (req, res) => {
+    store.deleteItem(req.params.id);
     res.json({ ok: true });
   });
 
   // --- Invoices ---
-  app.get('/api/invoices', async (_req, res) => {
-    const db = await loadDatabase();
-    res.json(db.invoices);
+  app.get('/api/invoices', (_req, res) => {
+    res.json(store.getInvoices());
   });
 
-  app.get('/api/invoices/:id', async (req, res) => {
-    const db = await loadDatabase();
-    const inv = db.invoices.find((i) => i.id === req.params.id);
+  app.get('/api/invoices/:id', (req, res) => {
+    const inv = store.getInvoiceById(req.params.id);
     if (!inv) {
       res.status(404).json({ error: 'Factura no encontrada.' });
       return;
@@ -272,10 +254,13 @@ async function startServer() {
     res.json(inv);
   });
 
-  app.post('/api/invoices', async (req, res) => {
-    const db = await loadDatabase();
+  app.post('/api/invoices', (req, res) => {
     const body = req.body as Partial<Invoice>;
-    const client = db.clients.find((c) => c.id === body.clientId);
+    if (!body.clientId) {
+      res.status(400).json({ error: 'Debe seleccionar un cliente válido.' });
+      return;
+    }
+    const client = store.getClientById(body.clientId);
     if (!client) {
       res.status(400).json({ error: 'Debe seleccionar un cliente válido.' });
       return;
@@ -285,16 +270,17 @@ async function startServer() {
       return;
     }
 
-    const seqInv = db.settings.nextInvoiceNumber;
-    const seqCtrl = db.settings.nextControlNumber;
+    const settings = store.getSettings();
+    const seqInv = settings.nextInvoiceNumber;
+    const seqCtrl = settings.nextControlNumber;
     const invoiceNumber =
       body.invoiceNumber?.trim() ||
-      `${db.settings.invoicePrefix}-${String(seqInv).padStart(6, '0')}`;
+      `${settings.invoicePrefix}-${String(seqInv).padStart(6, '0')}`;
     const controlNumber =
       body.controlNumber?.trim() ||
-      `${db.settings.controlPrefix}-${String(seqCtrl).padStart(7, '0')}`;
+      `${settings.controlPrefix}-${String(seqCtrl).padStart(7, '0')}`;
 
-    const bcvRate = Math.max(0.01, Number(body.bcvRate) || db.settings.bcvRate);
+    const bcvRate = Math.max(0.01, Number(body.bcvRate) || settings.bcvRate);
     const applyIgtf = Boolean(body.applyIgtf);
     const applyRetention = Boolean(body.applyRetention);
     const totals = calculateInvoiceTotals(body.items, {
@@ -342,40 +328,22 @@ async function startServer() {
       updatedAt: now,
     };
 
-    if (!body.invoiceNumber?.trim()) {
-      db.settings.nextInvoiceNumber = seqInv + 1;
-    }
-    if (!body.controlNumber?.trim()) {
-      db.settings.nextControlNumber = seqCtrl + 1;
-    }
-
-    // Deduct stock for tracked products when emitted/paid
-    if (invoice.status !== 'Borrador' && invoice.status !== 'Anulada') {
-      for (const line of invoice.items) {
-        if (!line.catalogItemId) continue;
-        const cat = db.items.find((i) => i.id === line.catalogItemId);
-        if (cat && cat.trackInventory) {
-          cat.stock = Math.max(0, cat.stock - line.quantity);
-        }
-      }
-    }
-
-    db.invoices.unshift(invoice);
-    await saveDatabase(db);
-    res.status(201).json(invoice);
+    const created = store.createInvoice(invoice, {
+      incrementInvoiceSeq: !body.invoiceNumber?.trim(),
+      incrementControlSeq: !body.controlNumber?.trim(),
+    });
+    res.status(201).json(created);
   });
 
-  app.put('/api/invoices/:id', async (req, res) => {
-    const db = await loadDatabase();
-    const index = db.invoices.findIndex((i) => i.id === req.params.id);
-    if (index === -1) {
+  app.put('/api/invoices/:id', (req, res) => {
+    const existing = store.getInvoiceById(req.params.id);
+    if (!existing) {
       res.status(404).json({ error: 'Factura no encontrada.' });
       return;
     }
 
-    const existing = db.invoices[index];
     const body = req.body as Partial<Invoice>;
-    const client = db.clients.find((c) => c.id === (body.clientId || existing.clientId));
+    const client = store.getClientById(body.clientId || existing.clientId);
     if (!client) {
       res.status(400).json({ error: 'Cliente inválido.' });
       return;
@@ -421,83 +389,63 @@ async function startServer() {
       updatedAt: new Date().toISOString(),
     };
 
-    db.invoices[index] = updated;
-    await saveDatabase(db);
-    res.json(updated);
+    res.json(store.updateInvoice(updated));
   });
 
-  app.patch('/api/invoices/:id/status', async (req, res) => {
-    const db = await loadDatabase();
-    const index = db.invoices.findIndex((i) => i.id === req.params.id);
-    if (index === -1) {
-      res.status(404).json({ error: 'Factura no encontrada.' });
-      return;
-    }
+  app.patch('/api/invoices/:id/status', (req, res) => {
     const { status } = req.body as { status: InvoiceStatus };
     if (!['Borrador', 'Emitida', 'Pagada', 'Anulada'].includes(status)) {
       res.status(400).json({ error: 'Estado de factura inválido.' });
       return;
     }
-    db.invoices[index] = {
-      ...db.invoices[index],
-      status,
-      updatedAt: new Date().toISOString(),
-    };
-    await saveDatabase(db);
-    res.json(db.invoices[index]);
+    const updated = store.updateInvoiceStatus(req.params.id, status);
+    if (!updated) {
+      res.status(404).json({ error: 'Factura no encontrada.' });
+      return;
+    }
+    res.json(updated);
   });
 
-  app.delete('/api/invoices/:id', async (req, res) => {
-    const db = await loadDatabase();
-    const inv = db.invoices.find((i) => i.id === req.params.id);
+  app.delete('/api/invoices/:id', (req, res) => {
+    const inv = store.getInvoiceById(req.params.id);
     if (!inv) {
       res.status(404).json({ error: 'Factura no encontrada.' });
       return;
     }
     if (inv.status !== 'Borrador') {
       res.status(400).json({
-        error: 'Por normativa fiscal, solo se pueden eliminar borradores. Use "Anular" para facturas emitidas.',
+        error:
+          'Por normativa fiscal, solo se pueden eliminar borradores. Use "Anular" para facturas emitidas.',
       });
       return;
     }
-    db.invoices = db.invoices.filter((i) => i.id !== req.params.id);
-    await saveDatabase(db);
+    store.deleteInvoice(req.params.id);
     res.json({ ok: true });
   });
 
-  // --- CSV Direct Download ---
-  app.get('/api/export/:entity', async (req, res) => {
-    const entity = req.params.entity;
-    const map: Record<string, { file: string; downloadName: string }> = {
-      clientes: { file: CSV_PATHS.clients, downloadName: 'clientes.csv' },
-      productos: { file: CSV_PATHS.items, downloadName: 'productos.csv' },
-      facturas: { file: CSV_PATHS.invoices, downloadName: 'facturas.csv' },
-      factura_items: { file: CSV_PATHS.invoiceItems, downloadName: 'factura_items.csv' },
-      configuracion: { file: CSV_PATHS.settings, downloadName: 'configuracion.csv' },
-    };
-    const target = map[entity];
-    if (!target) {
+  // --- Dynamic CSV Export from SQLite ---
+  app.get('/api/export/:entity', (req, res) => {
+    const exported = store.exportEntityCsv(req.params.entity);
+    if (!exported) {
       res.status(404).json({ error: 'Archivo CSV no encontrado.' });
       return;
     }
-    await loadDatabase();
-    const content = await fs.readFile(target.file, 'utf-8');
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${target.downloadName}"`);
-    res.send('\uFEFF' + content);
+    res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+    res.send('\uFEFF' + exported.content);
   });
 
   // --- Automatic PDF Generation & Inline Browser Preview ---
   app.get('/api/invoices/:id/pdf', async (req, res) => {
     try {
-      const db = await loadDatabase();
-      const invoice = db.invoices.find((i) => i.id === req.params.id);
+      const invoice = store.getInvoiceById(req.params.id);
       if (!invoice) {
         res.status(404).json({ error: 'Factura no encontrada.' });
         return;
       }
 
-      const buffer = await generateInvoicePdfBuffer(invoice, db.settings);
+      const settings = store.getSettings();
+      const buffer = await generateInvoicePdfBuffer(invoice, settings);
       const isPreview = req.query.preview === '1';
       const filename = `${invoice.invoiceNumber}.pdf`;
 

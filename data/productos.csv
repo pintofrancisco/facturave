@@ -1,8 +1,0 @@
-id,code,type,name,description,unit,priceUsd,taxRate,trackInventory,stock,active,createdAt,updatedAt
-itm-1,SRV-DEV-01,Servicio,Desarrollo de Módulo Web Empresarial,"Implementación a medida de módulo administrativo, API REST y reportes PDF",Servicio,850,16,false,0,true,2026-11-13T18:16:16.591Z,2026-11-13T18:16:16.591Z
-itm-2,SRV-SOP-02,Servicio,Soporte Técnico y Mantenimiento Mensual,"Póliza mensual de monitoreo de servidores, respaldos y asistencia remota",Mes,240,16,false,0,true,2026-11-13T18:16:16.591Z,2026-11-13T18:16:16.591Z
-itm-3,SRV-CAP-03,Servicio,Capacitación Técnica y Adiestramiento,Jornada de formación presencial/remota para personal administrativo (Exento Art. 19 LIVA),Hora,45,0,false,0,true,2026-11-13T18:16:16.591Z,2026-11-13T18:16:16.591Z
-itm-4,PRD-POS-10,Producto,Impresora Térmica Fiscal 80mm USB/LAN,Impresora térmica de alta velocidad 260mm/s compatible con sistemas de facturación,Unidad,195,16,true,14,true,2026-11-13T18:16:16.591Z,2026-11-13T18:16:16.591Z
-itm-5,PRD-UPS-11,Producto,UPS Respaldo Eléctrico 1500VA / 900W,Regulador de voltaje con batería de respaldo para estaciones de trabajo y redes,Unidad,165,16,true,8,true,2026-11-13T18:16:16.591Z,2026-11-13T18:16:16.591Z
-itm-6,PRD-RED-12,Producto,Router Empresarial Gigabit Dual-WAN,Balanceo de carga multi-ISP con VPN integrada y firewall corporativo,Unidad,210,16,true,5,true,2026-11-13T18:16:16.591Z,2026-11-13T18:16:16.591Z
-itm-7,PRD-MED-15,Producto,Insumo Papel Térmico 80x80mm (Caja x50),Caja de 50 rollos térmicos de alta sensibilidad libres de BPA,Caja,48,16,true,32,true,2026-11-13T18:16:16.591Z,2026-11-13T18:16:16.591Z
